@@ -2,6 +2,7 @@
 
 namespace app\service;
 
+use app\model\AdminUser;
 use app\model\Player;
 use app\model\PlayerBetStatistics;
 use app\model\PlayGameRecord;
@@ -56,6 +57,7 @@ class VoucherService
         $claimableExperience = 0;
         $claimableWelfare = 0;
 
+        /** @var AdminUser $storeAdmin */
         $storeAdmin = \app\model\AdminUser::query()->find($player->store_admin_id);
 
         // ---- 体验券可领数量 ----

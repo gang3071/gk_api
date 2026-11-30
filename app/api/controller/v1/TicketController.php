@@ -1265,11 +1265,16 @@ class TicketController
     }
 
     /**
-     * 验证体验券/福利券领取资格（储值机）
+     * 验证体验券/福利券领取资格（储值机，print-voucher 资格验证）
      *
-     * 参考 printVoucherTicket / getVoucherInfo 的领取判定（活动有效期、店铺开关、
-     * 体验券新用户/每日与总量限额/打码门槛、福利券今日与昨日档位规则）。
-     * 体验券或福利券任一可领即返回 true，否则返回 false。
+     * 领取和使用的判断逻辑合并校验，同时满足才返回 true：
+     * - 领取：活动有效期、店铺开关、体验券新用户/每日与总量限额/打码门槛、
+     *   福利券今日与昨日档位规则（VoucherService::getClaimableCounts，与 printVoucherTicket 同口径）
+     * - 使用：活动有效期内、钱包未锁定、无游玩机台处于开奖中、
+     *   钱包余额+机台分数 ≤ open_score_limit（scanOpenScore 福利/体验券分支同口径）
+     *
+     * 返回 result（领取+使用同时满足才为 true）、claimable_count（今日可领取次数）、
+     * claimed_count（今日已领取次数，体验券+福利券合计）。
      *
      * @param Request $request
      * @return Response
@@ -1279,95 +1284,101 @@ class TicketController
     {
         $player = checkPlayer();
 
+        $claimableCount = 0;
+        $claimedCount = 0;
+
         try {
+            // ---- 领取资格 + 可领取次数（体验券+福利券） ----
             $counts = VoucherService::getClaimableCounts($player);
-            $result = ((int)($counts['experience'] ?? 0) + (int)($counts['welfare'] ?? 0)) > 0;
+            $claimableCount = (int)($counts['experience'] ?? 0) + (int)($counts['welfare'] ?? 0);
+
+            // ---- 今日已领取次数（08:00 分界，与领取规则同口径） ----
+            ['todayStart' => $todayStart, 'todayEnd' => $todayEnd] = $this->get8amTimeRanges();
+            $claimedCount = TicketRecord::query()
+                ->where('player_id', $player->id)
+                ->whereIn('ticket_type', [TicketRecord::TYPE_EXPERIENCE, TicketRecord::TYPE_WELFARE])
+                ->where('created_at', '>=', $todayStart)
+                ->where('created_at', '<', $todayEnd)
+                ->whereNull('deleted_at')
+                ->count();
+
+            // ---- 使用资格（与领取同时满足才返回 true） ----
+            $result = $claimableCount > 0 && $this->checkVoucherUseEligibility($player) === null;
         } catch (Throwable $e) {
-            Log::error('voucherClaimCheck: 领取资格校验失败', [
+            Log::error('voucherClaimCheck: 资格校验失败', [
                 'player_id' => $player->id,
                 'error' => $e->getMessage(),
             ]);
             $result = false;
         }
 
-        return jsonSuccessResponse('success', ['result' => $result]);
+        return jsonSuccessResponse('success', [
+            'result' => $result,
+            'claimable_count' => $claimableCount,
+            'claimed_count' => $claimedCount,
+        ]);
     }
 
     /**
-     * 验证体验券/福利券使用资格（储值机）
+     * 体验券/福利券使用资格判定（scanOpenScore 福利/体验券分支同口径）
      *
-     * 参考 scanOpenScore 福利/体验券分支的用户级判定：活动有效期内、钱包未锁定、
-     * 无游玩机台处于开奖中、钱包余额+机台分数 ≤ open_score_limit。
-     * 满足全部条件返回 true，否则返回 false（内部异常按不可用处理）。
-     *
-     * @param Request $request
-     * @return Response
-     * @throws PlayerCheckException
+     * @param Player $player
+     * @return string|null 可使用返回 null，否则返回失败原因 trans key（异常按不可用处理）
      */
-    public function voucherUseCheck(Request $request): Response
+    private function checkVoucherUseEligibility(Player $player): ?string
     {
-        $player = checkPlayer();
-
         // 活动有效期
         $activityEndTime = (string)config('welfare_ticket.activity_end_time', '');
         if (!empty($activityEndTime) && time() > strtotime($activityEndTime)) {
-            return jsonSuccessResponse('success', ['result' => false]);
+            return 'welfare_activity_expired';
         }
 
         // 钱包锁定不能使用
         if (WalletService::isWalletLocked($player->id)) {
-            return jsonSuccessResponse('success', ['result' => false]);
+            return 'wallet_locked';
         }
 
-        try {
-            // 游玩中的线上机台（与 scanOpenScore 同口径）
-            $playingMachines = Machine::query()
-                ->with('machineCategory')
-                ->where('gaming_user_id', $player->id)
-                ->where('machine_source', Machine::MACHINE_SOURCE_ONLINE)
-                ->get();
+        // 游玩中的线上机台（与 scanOpenScore 同口径）
+        $playingMachines = Machine::query()
+            ->with('machineCategory')
+            ->where('gaming_user_id', $player->id)
+            ->where('machine_source', Machine::MACHINE_SOURCE_ONLINE)
+            ->get();
 
-            $machineScores = 0;
-            if ($playingMachines->isNotEmpty()) {
-                $lang = request()->header('accept-language', 'zh_CN');
+        $machineScores = 0;
+        if ($playingMachines->isNotEmpty()) {
+            $lang = request()->header('accept-language', 'zh_CN');
 
-                // 机台开奖中不能使用（获取状态失败按不可用处理，与 scanOpenScore 一致）
-                foreach ($playingMachines as $machine) {
-                    try {
-                        $services = MachineServices::createServices($machine, $lang);
-                        if ((int)($services->reward_status ?? 0) === 1) {
-                            return jsonSuccessResponse('success', ['result' => false]);
-                        }
-                    } catch (Throwable $e) {
-                        Log::error('voucherUseCheck: 获取机台开奖状态失败', [
-                            'player_id' => $player->id,
-                            'machine_id' => $machine->id,
-                            'error' => $e->getMessage(),
-                        ]);
-                        return jsonSuccessResponse('success', ['result' => false]);
+            // 机台开奖中不能使用（获取状态失败按不可用处理，与 scanOpenScore 一致）
+            foreach ($playingMachines as $machine) {
+                try {
+                    $services = MachineServices::createServices($machine, $lang);
+                    if ((int)($services->reward_status ?? 0) === 1) {
+                        return 'ticket_machine_is_opening';
                     }
+                } catch (Throwable $e) {
+                    Log::error('checkVoucherUseEligibility: 获取机台开奖状态失败', [
+                        'player_id' => $player->id,
+                        'machine_id' => $machine->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                    return 'system_error';
                 }
-
-                $machineScores = $this->calculateAllMachineScores($player, $playingMachines);
             }
 
-            // 钱包余额 + 机台分数不能超过使用上限
-            $openScoreLimit = (float)config('welfare_ticket.open_score_limit', 100);
-            $currentWalletBalance = WalletService::getBalance($player->id);
-            $totalBalance = bcadd((string)$currentWalletBalance, (string)$machineScores, 2);
-
-            if ((float)$totalBalance > $openScoreLimit) {
-                return jsonSuccessResponse('success', ['result' => false]);
-            }
-        } catch (Throwable $e) {
-            Log::error('voucherUseCheck: 使用资格校验失败', [
-                'player_id' => $player->id,
-                'error' => $e->getMessage(),
-            ]);
-            return jsonSuccessResponse('success', ['result' => false]);
+            $machineScores = $this->calculateAllMachineScores($player, $playingMachines);
         }
 
-        return jsonSuccessResponse('success', ['result' => true]);
+        // 钱包余额 + 机台分数不能超过使用上限
+        $openScoreLimit = (float)config('welfare_ticket.open_score_limit', 100);
+        $currentWalletBalance = WalletService::getBalance($player->id);
+        $totalBalance = bcadd((string)$currentWalletBalance, (string)$machineScores, 2);
+
+        if ((float)$totalBalance > $openScoreLimit) {
+            return 'ticket_wallet_balance_too_high';
+        }
+
+        return null;
     }
 
     /**
