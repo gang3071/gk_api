@@ -361,6 +361,7 @@ class PlayerController
             'recommend_player_uuid' => $player->recommend_player->uuid ?? '',
             'money' => \app\service\WalletService::getBalance($player->id), // ✅ Redis 实时余额
             'wallet_locked' => \app\service\WalletService::isWalletLocked($player->id), // 钱包是否锁定
+            'machine_crashed' => checkMachineCrash($player)['crashed'], // 爆机状态（余额≥爆机线，Redis 缓存判定）
             'name' => $player->name,
             'is_promoter' => $player->is_promoter == 1 && $player->player_promoter->status == 1,
             'recommend_id' => $player->recommend_id ?? 0,
