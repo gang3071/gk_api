@@ -19,6 +19,7 @@ use app\model\PlayerWithdrawRecord;
 use app\model\SystemSetting;
 use app\model\TicketRecord;
 use app\service\machine\MachineServices;
+use app\service\VoucherService;
 use app\service\WalletService;
 use Exception;
 use Illuminate\Support\Carbon;
@@ -1261,6 +1262,112 @@ class TicketController
         } finally {
             \support\Redis::del($lockKey);
         }
+    }
+
+    /**
+     * 验证体验券/福利券领取资格（储值机）
+     *
+     * 参考 printVoucherTicket / getVoucherInfo 的领取判定（活动有效期、店铺开关、
+     * 体验券新用户/每日与总量限额/打码门槛、福利券今日与昨日档位规则）。
+     * 体验券或福利券任一可领即返回 true，否则返回 false。
+     *
+     * @param Request $request
+     * @return Response
+     * @throws PlayerCheckException
+     */
+    public function voucherClaimCheck(Request $request): Response
+    {
+        $player = checkPlayer();
+
+        try {
+            $counts = VoucherService::getClaimableCounts($player);
+            $result = ((int)($counts['experience'] ?? 0) + (int)($counts['welfare'] ?? 0)) > 0;
+        } catch (Throwable $e) {
+            Log::error('voucherClaimCheck: 领取资格校验失败', [
+                'player_id' => $player->id,
+                'error' => $e->getMessage(),
+            ]);
+            $result = false;
+        }
+
+        return jsonSuccessResponse('success', ['result' => $result]);
+    }
+
+    /**
+     * 验证体验券/福利券使用资格（储值机）
+     *
+     * 参考 scanOpenScore 福利/体验券分支的用户级判定：活动有效期内、钱包未锁定、
+     * 无游玩机台处于开奖中、钱包余额+机台分数 ≤ open_score_limit。
+     * 满足全部条件返回 true，否则返回 false（内部异常按不可用处理）。
+     *
+     * @param Request $request
+     * @return Response
+     * @throws PlayerCheckException
+     */
+    public function voucherUseCheck(Request $request): Response
+    {
+        $player = checkPlayer();
+
+        // 活动有效期
+        $activityEndTime = (string)config('welfare_ticket.activity_end_time', '');
+        if (!empty($activityEndTime) && time() > strtotime($activityEndTime)) {
+            return jsonSuccessResponse('success', ['result' => false]);
+        }
+
+        // 钱包锁定不能使用
+        if (WalletService::isWalletLocked($player->id)) {
+            return jsonSuccessResponse('success', ['result' => false]);
+        }
+
+        try {
+            // 游玩中的线上机台（与 scanOpenScore 同口径）
+            $playingMachines = Machine::query()
+                ->with('machineCategory')
+                ->where('gaming_user_id', $player->id)
+                ->where('machine_source', Machine::MACHINE_SOURCE_ONLINE)
+                ->get();
+
+            $machineScores = 0;
+            if ($playingMachines->isNotEmpty()) {
+                $lang = request()->header('accept-language', 'zh_CN');
+
+                // 机台开奖中不能使用（获取状态失败按不可用处理，与 scanOpenScore 一致）
+                foreach ($playingMachines as $machine) {
+                    try {
+                        $services = MachineServices::createServices($machine, $lang);
+                        if ((int)($services->reward_status ?? 0) === 1) {
+                            return jsonSuccessResponse('success', ['result' => false]);
+                        }
+                    } catch (Throwable $e) {
+                        Log::error('voucherUseCheck: 获取机台开奖状态失败', [
+                            'player_id' => $player->id,
+                            'machine_id' => $machine->id,
+                            'error' => $e->getMessage(),
+                        ]);
+                        return jsonSuccessResponse('success', ['result' => false]);
+                    }
+                }
+
+                $machineScores = $this->calculateAllMachineScores($player, $playingMachines);
+            }
+
+            // 钱包余额 + 机台分数不能超过使用上限
+            $openScoreLimit = (float)config('welfare_ticket.open_score_limit', 100);
+            $currentWalletBalance = WalletService::getBalance($player->id);
+            $totalBalance = bcadd((string)$currentWalletBalance, (string)$machineScores, 2);
+
+            if ((float)$totalBalance > $openScoreLimit) {
+                return jsonSuccessResponse('success', ['result' => false]);
+            }
+        } catch (Throwable $e) {
+            Log::error('voucherUseCheck: 使用资格校验失败', [
+                'player_id' => $player->id,
+                'error' => $e->getMessage(),
+            ]);
+            return jsonSuccessResponse('success', ['result' => false]);
+        }
+
+        return jsonSuccessResponse('success', ['result' => true]);
     }
 
     /**
