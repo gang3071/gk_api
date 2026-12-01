@@ -33,6 +33,8 @@ Route::group('/api', function () {
         Route::post('/auth/logout', [\app\api\controller\web\IndexController::class, 'authLogout']);
         // 個人資料
         Route::post('/me/profile', [\app\api\controller\web\PlayerController::class, 'profile']);
+        Route::post('/me/bet-stats', [\app\api\controller\web\PlayerController::class, 'betStats']);
+        Route::post('/me/ball-stats', [\app\api\controller\web\PlayerController::class, 'ballStats']);
         // 门店洗分配置
         Route::post('/me/wash-point-setting', [\app\api\controller\v1\PlayerController::class, 'getWashPointSetting']);
         // 积分转赠（兼容旧路径）
@@ -67,6 +69,8 @@ Route::group('/api', function () {
         Route::post('/machines/{machineId}/bind', [\app\api\controller\web\MachineController::class, 'bind']);
         // 機台操作（鋼珠機 + 斯洛機所有操作，使用 machine_id）
         Route::post('/machines/{machineId}/operation', [\app\api\controller\web\MachineController::class, 'machineOperation']);
+        // 查詢機台可用赠点规则（开分赠点用）
+        Route::get('/machines/{machineId}/give-rules', [\app\api\controller\web\MachineController::class, 'getGiveRules']);
         // 門店機台列表
         Route::get('/stores/{storeId}/machines', [\app\api\controller\web\MachineController::class, 'storeMachines']);
         // 摸獎券資訊
@@ -93,6 +97,8 @@ Route::group('/api', function () {
         Route::post('/lottery-record-list', [\app\api\controller\web\LotteryController::class, 'lotteryRecordList']);
         // 得珠记录（机台大赏中奖记录）
         Route::post('/machine-lottery-records', [\app\api\controller\v1\MachineLotteryRecordController::class, 'records']);
+        // 游戏记录
+        Route::post('/game-record', [\app\api\controller\v1\PlayerController::class, 'gameRecord']);
 
         // ========== 排行榜 ==========
         // 排行榜整頁（各店週排行 + 金樽週/月 + 鋼珠榜 + VIP 排行）
@@ -541,6 +547,8 @@ Route::group('/chuzhi',function(){
     Route::post('/ticket/voucher-info', [\app\api\controller\v1\TicketController::class, 'getVoucherInfo']);
     // 领取体验券/福利券（出票）
     Route::post('/ticket/print-voucher', [\app\api\controller\v1\TicketController::class, 'printVoucherTicket']);
+    // 验证体验券/福利券领取+使用资格（同时满足才返回 true）
+    Route::post('/ticket/voucher-claim-check', [\app\api\controller\v1\TicketController::class, 'voucherClaimCheck']);
     // 扫码获取票据详情
     Route::post('/ticket/scan-detail', [\app\api\controller\v1\TicketController::class, 'scanDetail']);
     // 拆票
@@ -559,6 +567,22 @@ Route::group('/chuzhi',function(){
     // ========== 反水领取 ==========
     // 储值机领取反水（复用 claimReverseWater）
     Route::post('/claimReverseWater', [\app\api\controller\v1\PlayerController::class, 'claimReverseWater']);
+
+    // ========== 推廣紅利 ==========
+    // 储值机查询推廣紅利（复用 childrenCashback）
+    Route::post('/children/cashback', [\app\api\controller\v1\PlayerController::class, 'childrenCashback']);
+    // 储值机领取推廣紅利（复用 childrenCashbackClaim）
+    Route::post('/children/cashback/claim', [\app\api\controller\v1\PlayerController::class, 'childrenCashbackClaim']);
+
+    // ========== 修改密码 ==========
+    // 储值机修改密码（复用 updatePassword）
+    Route::post('/update-password', [\app\api\controller\v1\PlayerController::class, 'updatePassword']);
+
+    // ========== 积分转赠 ==========
+    // 储值机搜索赠送对象（复用 searchTransferTarget）
+    Route::get('/players/search', [\app\api\controller\web\PlayerController::class, 'searchTransferTarget']);
+    // 储值机赠送积分（复用 transferPoints）
+    Route::post('/points/gift', [\app\api\controller\web\PlayerController::class, 'transferPoints']);
 
     // ========== 洗分相关 ==========
     // 获取洗分配置（复用 getWashPointSetting）

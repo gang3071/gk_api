@@ -1032,9 +1032,21 @@ class MachineController
 
         // 1. 开赠规则校验
         if ($ruleId) {
+            // 检查门店是否开启了开分赠点功能
+            $storeAdmin = \app\model\AdminUser::query()->find($player->store_admin_id);
+            if ($storeAdmin && !($storeAdmin->give_point_enabled ?? false)) {
+                throw new Exception(trans('give_point_disabled', [], 'message'));
+            }
+
             /**@var MachineCategoryGiveRule $machineCategoryGiveRule */
             $machineCategoryGiveRule = MachineCategoryGiveRule::where('id', $ruleId)->first();
             if (empty($machineCategoryGiveRule)) {
+                throw new Exception(trans('give_amount_rule_err', [], 'message'));
+            }
+            if ((int)$machineCategoryGiveRule->status !== 1) {
+                throw new Exception(trans('give_amount_rule_err', [], 'message'));
+            }
+            if ((int)$machineCategoryGiveRule->machine_category_id !== (int)$machine->cate_id) {
                 throw new Exception(trans('give_amount_rule_err', [], 'message'));
             }
             /** @var PlayerGiftRecord $PlayerGiftRecord */
@@ -2099,7 +2111,9 @@ class MachineController
             ];
         }
         $givePoint = getGivePoints($player->id, $machine->id);
-        
+        $storeAdmin = \app\model\AdminUser::query()->find($player->store_admin_id);
+        $givePointEnabled = (bool)($storeAdmin?->give_point_enabled ?? false);
+
         return jsonSuccessResponse('success', [
             'machineCategory' => [
                 'id' => $machine->machineCategory->id,
@@ -2107,7 +2121,8 @@ class MachineController
                 'name' => $machine->machineCategory->name,
                 'keep_minutes' => $machine->machineCategory->keep_minutes,
                 'if_se_give_point' => (!empty($givePoint) && isset($givePoint['gift_point']) && $givePoint['gift_point'] > 0),
-                'is_allow_client_give_point' => isAllowClientGivePoint($machine, $player),
+                'give_point_enabled' => $givePointEnabled,
+                'is_allow_client_give_point' => $givePointEnabled && isAllowClientGivePoint($machine, $player),
                 'machine_category_give_rule' => $giveRuleArr,
             ]
         ]);
