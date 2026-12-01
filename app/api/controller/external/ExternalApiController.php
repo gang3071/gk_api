@@ -731,6 +731,9 @@ class ExternalApiController
                         if ($isMachine) {
                             $item['machine_code'] = $record->machine_code ?? '';
                             $item['machine_name'] = $record->machine_name ?? '';
+                            if ($record->game_type == GameType::TYPE_STEEL_BALL) {
+                                $item['win_condition'] = (int) ($record->win_condition ?? 0);
+                            }
                         }
                         return $item;
                     })->toArray()
