@@ -549,6 +549,8 @@ Route::group('/chuzhi',function(){
     Route::post('/ticket/print-voucher', [\app\api\controller\v1\TicketController::class, 'printVoucherTicket']);
     // 验证体验券/福利券领取+使用资格（同时满足才返回 true）
     Route::post('/ticket/voucher-claim-check', [\app\api\controller\v1\TicketController::class, 'voucherClaimCheck']);
+    // 体验券领取并直接使用（入库+上分+使用记录+锁钱包）
+    Route::post('/ticket/claim-use-experience', [\app\api\controller\v1\TicketController::class, 'claimUseExperienceVoucher']);
     // 扫码获取票据详情
     Route::post('/ticket/scan-detail', [\app\api\controller\v1\TicketController::class, 'scanDetail']);
     // 拆票
