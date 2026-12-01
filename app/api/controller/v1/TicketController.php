@@ -1274,8 +1274,12 @@ class TicketController
      *   钱包余额+机台分数 ≤ open_score_limit（scanOpenScore 福利/体验券分支同口径）
      *
      * 返回 result（领取+使用同时满足才为 true）、claimable_count（今日可领取次数）、
-     * claimed_count（今日已领取次数，体验券+福利券合计），
-     * 以及 today_bet_amount / yesterday_bet_amount（今日/昨日打码量，08:00 分界，与 getVoucherInfo 同口径）。
+     * claimed_count（今日已领取次数，体验券+福利券合计）、
+     * today_bet_amount / yesterday_bet_amount（今日/昨日打码量，08:00 分界，与 getVoucherInfo 同口径）。
+     *
+     * result 为 false 时返回原因：reason_code（稳定 message key）+ reason（已翻译文案）；
+     * 并按券种返回 experience_reason_code / welfare_reason_code（该券种可领时为空串），
+     * result 为 true 时 reason / reason_code 为空串。
      *
      * @param Request $request
      * @return Response
@@ -1307,10 +1311,20 @@ class TicketController
             ]);
         }
 
+        $experienceReasonCode = '';
+        $experienceReason = '';
+        $welfareReasonCode = '';
+        $welfareReason = '';
+        $useFail = null;
+
         try {
             // ---- 领取资格 + 可领取次数（体验券+福利券） ----
-            $counts = VoucherService::getClaimableCounts($player);
-            $claimableCount = (int)($counts['experience'] ?? 0) + (int)($counts['welfare'] ?? 0);
+            $detail = VoucherService::getClaimableDetail($player);
+            $claimableCount = (int)($detail['experience'] ?? 0) + (int)($detail['welfare'] ?? 0);
+            $experienceReasonCode = (string)($detail['experience_reason_code'] ?? '');
+            $experienceReason = (string)($detail['experience_reason'] ?? '');
+            $welfareReasonCode = (string)($detail['welfare_reason_code'] ?? '');
+            $welfareReason = (string)($detail['welfare_reason'] ?? '');
 
             // ---- 今日已领取次数（08:00 分界，与领取规则同口径） ----
             $claimedCount = TicketRecord::query()
@@ -1322,7 +1336,8 @@ class TicketController
                 ->count();
 
             // ---- 使用资格（与领取同时满足才返回 true） ----
-            $result = $claimableCount > 0 && $this->checkVoucherUseEligibility($player) === null;
+            $useFail = $this->checkVoucherUseEligibility($player);
+            $result = $claimableCount > 0 && $useFail === null;
         } catch (Throwable $e) {
             Log::error('voucherClaimCheck: 资格校验失败', [
                 'player_id' => $player->id,
@@ -1331,12 +1346,40 @@ class TicketController
             $result = false;
         }
 
+        // ---- 不可领/不可用原因（result 为 true 时为空） ----
+        $reasonCode = '';
+        $reason = '';
+        if (!$result) {
+            if ($claimableCount <= 0) {
+                // 无可领：优先提示体验券原因，其次福利券
+                if ($experienceReasonCode !== '') {
+                    $reasonCode = $experienceReasonCode;
+                    $reason = $experienceReason;
+                } else {
+                    $reasonCode = $welfareReasonCode;
+                    $reason = $welfareReason;
+                }
+            } elseif ($useFail !== null) {
+                $reasonCode = $useFail['code'];
+                $reason = $useFail['message'];
+            }
+
+            if ($reasonCode === '') {
+                $reasonCode = 'system_error';
+                $reason = trans('system_error', [], 'message');
+            }
+        }
+
         return jsonSuccessResponse('success', [
             'result' => $result,
             'claimable_count' => $claimableCount,
             'claimed_count' => $claimedCount,
             'today_bet_amount' => $todayBetAmount,
             'yesterday_bet_amount' => $yesterdayBetAmount,
+            'reason_code' => $reasonCode,
+            'reason' => $reason,
+            'experience_reason_code' => $experienceReasonCode,
+            'welfare_reason_code' => $welfareReasonCode,
         ]);
     }
 
@@ -1344,19 +1387,19 @@ class TicketController
      * 体验券/福利券使用资格判定（scanOpenScore 福利/体验券分支同口径）
      *
      * @param Player $player
-     * @return string|null 可使用返回 null，否则返回翻译后的失败原因（异常按不可用处理）
+     * @return array|null 可使用返回 null，否则返回 ['code' => message key, 'message' => 翻译后的失败原因]（异常按不可用处理）
      */
-    private function checkVoucherUseEligibility(Player $player): ?string
+    private function checkVoucherUseEligibility(Player $player): ?array
     {
         // 活动有效期
         $activityEndTime = (string)config('welfare_ticket.activity_end_time', '');
         if (!empty($activityEndTime) && time() > strtotime($activityEndTime)) {
-            return trans('welfare_activity_expired', [], 'message');
+            return $this->useEligibilityFail('welfare_activity_expired');
         }
 
         // 钱包锁定不能使用
         if (WalletService::isWalletLocked($player->id)) {
-            return trans('wallet_locked', [], 'message');
+            return $this->useEligibilityFail('wallet_locked');
         }
 
         // 游玩中的线上机台（与 scanOpenScore 同口径）
@@ -1375,7 +1418,7 @@ class TicketController
                 try {
                     $services = MachineServices::createServices($machine, $lang);
                     if ((int)($services->reward_status ?? 0) === 1) {
-                        return trans('ticket_machine_is_opening', ['{code}' => $machine->code], 'message');
+                        return $this->useEligibilityFail('ticket_machine_is_opening', ['{code}' => $machine->code]);
                     }
                 } catch (Throwable $e) {
                     Log::error('checkVoucherUseEligibility: 获取机台开奖状态失败', [
@@ -1383,7 +1426,7 @@ class TicketController
                         'machine_id' => $machine->id,
                         'error' => $e->getMessage(),
                     ]);
-                    return trans('system_error', [], 'message');
+                    return $this->useEligibilityFail('system_error');
                 }
             }
 
@@ -1396,10 +1439,22 @@ class TicketController
         $totalBalance = bcadd((string)$currentWalletBalance, (string)$machineScores, 2);
 
         if ((float)$totalBalance > $openScoreLimit) {
-            return trans('ticket_wallet_balance_too_high', ['{limit}' => $openScoreLimit], 'message');
+            return $this->useEligibilityFail('ticket_wallet_balance_too_high', ['{limit}' => $openScoreLimit]);
         }
 
         return null;
+    }
+
+    /**
+     * 构建使用资格失败返回（code 为 message key）
+     *
+     * @param string $code
+     * @param array $params
+     * @return array ['code' => string, 'message' => string]
+     */
+    private function useEligibilityFail(string $code, array $params = []): array
+    {
+        return ['code' => $code, 'message' => trans($code, $params, 'message')];
     }
 
     /**
@@ -1514,10 +1569,10 @@ class TicketController
                 return jsonFailResponse(trans('machine_crashed_cannot_open_score', [], 'message'));
             }
 
-            $useFailMessage = $this->checkVoucherUseEligibility($player);
-            if ($useFailMessage !== null) {
+            $useFail = $this->checkVoucherUseEligibility($player);
+            if ($useFail !== null) {
                 $this->releaseIdempotent($requestId);
-                return jsonFailResponse($useFailMessage);
+                return jsonFailResponse($useFail['message']);
             }
 
             // ---------------------------------------- 入库 + 使用（同一事务） ----------------------------------------
