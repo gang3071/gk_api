@@ -1491,6 +1491,46 @@ class TicketController
     {
         $player = checkPlayer();
 
+        // 兜底保护：任何未捕获异常都不允许带着未提交事务逃逸——webman 日志中间件
+        // 在请求结束时检测到未提交事务会自动回滚并抛 "Uncommitted transactions found"，
+        // 把真实错误掩盖掉；同时储值若已入账则补写幂等中间记录，保证重试不重复投钞。
+        $committedDeposit = null;
+        try {
+            return $this->handleClaimUseExperience($player, $request, $committedDeposit);
+        } catch (\Throwable $e) {
+            if (Db::transactionLevel() > 0) {
+                Db::rollBack();
+            }
+            if (!empty($committedDeposit)) {
+                $this->saveDepositIdempotent(
+                    $request->post('request_id'),
+                    $committedDeposit,
+                    'voucher-claim-use:' . $player->id,
+                    $player->id
+                );
+            }
+            Log::error('claimUseExperienceVoucher: 未捕获异常', [
+                'player_id' => $player->id,
+                'request_id' => $request->post('request_id'),
+                'error' => $e->getMessage(),
+                'trace' => $e->getTraceAsString(),
+            ]);
+            return jsonFailResponse(trans('ticket_open_score_failed', [], 'message') . ': ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 三合一主流程（参数校验 → 幂等 → 投钞入库 → 体验券领取使用）
+     *
+     * 由 claimUseExperienceVoucher 包裹兜底，本方法内异常可正常向外抛出。
+     *
+     * @param Player $player
+     * @param Request $request
+     * @param array|null $committedDeposit 出参：储值事务提交后回填充值信息（兜底补写幂等中间记录用）
+     * @return Response
+     */
+    private function handleClaimUseExperience(Player $player, Request $request, ?array &$committedDeposit = null): Response
+    {
         // ---------------------------------------- 参数校验（投钞金额必填，与 rechargeAndWithdraw 同口径） ----------------------------------------
         $validator = v::arrayType()
             ->key('amount', v::numericVal()->notEmpty()->setName(trans('amount', [], 'store_machine_message')));
@@ -1594,11 +1634,17 @@ class TicketController
             }
             $afterBalance = $incrementResult['balance'];
 
-            // 投钞统计（与 rechargeAndWithdraw 同口径）
-            $player->player_extend->machine_put_amount = bcadd((string)$player->player_extend->machine_put_amount, (string)$amount, 2);
-            $player->player_extend->machine_put_point = bcadd((string)$player->player_extend->machine_put_point, (string)$depositPoint, 2);
-            $player->player_extend->recharge_amount = bcadd((string)$player->player_extend->recharge_amount, (string)$depositPoint, 2);
-            $player->push();
+            // 投钞统计（与 rechargeAndWithdraw 同口径；player_extend 缺失时跳过统计，不阻断入账）
+            if ($player->player_extend) {
+                $player->player_extend->machine_put_amount = bcadd((string)$player->player_extend->machine_put_amount, (string)$amount, 2);
+                $player->player_extend->machine_put_point = bcadd((string)$player->player_extend->machine_put_point, (string)$depositPoint, 2);
+                $player->player_extend->recharge_amount = bcadd((string)$player->player_extend->recharge_amount, (string)$depositPoint, 2);
+                $player->push();
+            } else {
+                Log::warning('claimUseExperienceVoucher: 玩家缺少 player_extend，跳过投钞统计', [
+                    'player_id' => $player->id,
+                ]);
+            }
 
             // 金流明细
             $depositDelivery = new PlayerDeliveryRecord();
@@ -1616,8 +1662,17 @@ class TicketController
             $depositDelivery->remark = '';
             $depositDelivery->save();
 
+            // 出参回填：提交后若后续步骤炸掉，兜底处可据此补写幂等中间记录
+            $committedDeposit = [
+                'order_id' => $depositOrderId,
+                'amount' => (float)$amount,
+                'point' => (float)$depositPoint,
+                'balance' => (float)$afterBalance,
+            ];
+
             Db::commit();
         } catch (\Throwable $e) {
+            $committedDeposit = null;
             if (Db::transactionLevel() > 0) {
                 Db::rollBack();
             }
@@ -1629,12 +1684,7 @@ class TicketController
             return jsonFailResponse(trans('system_error', [], 'message'));
         }
 
-        $rechargeData = [
-            'order_id' => $depositOrderId,
-            'amount' => (float)$amount,
-            'point' => (float)$depositPoint,
-            'balance' => (float)$afterBalance,
-        ];
+        $rechargeData = $committedDeposit;
 
         // 立即写"储值已入账"中间记录（覆盖30秒占位）：超时/崩溃后同 request_id 重试可跳过储值
         $this->saveDepositIdempotent($requestId, $rechargeData, $operation, $player->id);
@@ -1828,9 +1878,15 @@ class TicketController
                 'redeem_device_id' => $issueDeviceId,
             ]);
 
-            // 更新玩家充值统计
-            $player->player_extend->recharge_amount = bcadd((string)$player->player_extend->recharge_amount, (string)$score, 2);
-            $player->push();
+            // 更新玩家充值统计（player_extend 缺失时跳过统计，不阻断使用）
+            if ($player->player_extend) {
+                $player->player_extend->recharge_amount = bcadd((string)$player->player_extend->recharge_amount, (string)$score, 2);
+                $player->push();
+            } else {
+                Log::warning('claimUseExperienceInternal: 玩家缺少 player_extend，跳过充值统计', [
+                    'player_id' => $player->id,
+                ]);
+            }
 
             // 使用记录：金流明细
             $playerDeliveryRecord = new PlayerDeliveryRecord;
