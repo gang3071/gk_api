@@ -34,6 +34,7 @@ return [
     'machine_open_present_msg1' => 'An interval of at least 10 seconds is required to execute the gift opening',
     'system_error' => 'System error',
     'request_processing' => 'Request is being processed, please try again later',
+    'operation_busy' => 'Operation is busy, please try again later',
     'machine_is_keeping' => 'This machine is being reserved',
     'machine_is_unkeeping' => 'This machine is not reserved',
     'machine_cannot_keeping' => 'The machine is automatically in progress and cannot be kept',

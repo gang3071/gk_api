@@ -34,6 +34,7 @@ return [
     'machine_open_present_msg1' => '执行开赠需间隔至少10秒',
     'system_error' => '系統錯誤',
     'request_processing' => '请求正在处理中，请稍后再试',
+    'operation_busy' => '操作繁忙，请稍后再试',
     'machine_is_keeping' => '此机台已保留中',
     'machine_is_unkeeping' => '此机台非保留中',
     'machine_cannot_keeping' => '机台自动中，无法保留',

@@ -34,6 +34,7 @@ return [
     'machine_open_present_msg1' => 'ギフト開封を実行するには、少なくとも 10 秒の間隔が必要です',
     'system_error' => 'システムエラー',
     'request_processing' => 'リクエスト処理中です。しばらくしてからもう一度お試しください',
+    'operation_busy' => '操作が混雑しています。しばらくしてからもう一度お試しください',
     'machine_is_keeper' => 'このマシンは予約されています',
     'machine_is_unkeeper' => 'このマシンは予約されていません',
     'machine_cannot_keeper' => 'マシンは自動的に進行中のため、維持できません',

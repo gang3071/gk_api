@@ -24,12 +24,15 @@ use app\service\WalletService;
 use Exception;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Respect\Validation\Exceptions\AllOfException;
+use Respect\Validation\Validator as v;
 use support\Db;
 use support\Log;
 use support\Request;
 use support\Response;
 use support\exception\BusinessException;
 use Throwable;
+use Webman\RedisQueue\Client as queueClient;
 
 /**
  * 出票系统 API 控制器
@@ -1458,11 +1461,21 @@ class TicketController
     }
 
     /**
-     * 体验券领取并直接使用（储值机）
+     * 储值机投钞 + 体验券领取并直接使用（三合一）
      *
-     * 参考 printVoucherTicket（体验券领取判定与入库）+ scanOpenScore（体验券使用逻辑）：
-     * 检测通过后生成体验券入库，同一接口内直接使用（上分），生成使用记录
-     * （票据核销字段 + 充值订单 + 金流明细），最后按 scanOpenScore 口径锁定用户钱包。
+     * 用户储值（投钞）触发体验券领取并直接使用，一个接口处理：
+     * 1. 储值入库（与 storageRechargeAndWithdraw / MachineController::rechargeAndWithdraw 同口径：
+     *    充值订单 TYPE_MACHINE + 钱包加款 + 投钞统计 + 金流明细 + 投钞队列消息）
+     * 2. 领取体验券入库（与 printVoucherTicket 体验券分支同口径）
+     * 3. 直接使用（与 scanOpenScore 体验券使用同口径：票据核销 + 充值订单 + 金流明细 + 锁钱包）
+     *
+     * amount（投钞金额）必填。失败语义：储值独立入账——储值入账提交后，体验券领取/使用失败
+     * 不回滚储值，响应返回 voucher_result=false + reason_code/reason；储值自身校验失败（金额非法、
+     * 充值关闭、爆机、渠道/币种缺失）则整个接口失败、不入账。
+     *
+     * 响应：code=200 表示储值已入账，体验券结果看 voucher_result（true 时含 order_id/score/balance，
+     * false 时含 reason_code/reason），recharge 为投钞订单信息（order_id/amount/point/balance）。
+     * 储值入账后的所有响应均保存幂等结果，同 request_id 重试不会重复投钞。
      *
      * @param Request $request
      * @return Response
@@ -1471,6 +1484,16 @@ class TicketController
     public function claimUseExperienceVoucher(Request $request): Response
     {
         $player = checkPlayer();
+
+        // ---------------------------------------- 参数校验（投钞金额必填，与 rechargeAndWithdraw 同口径） ----------------------------------------
+        $validator = v::arrayType()
+            ->key('amount', v::numericVal()->notEmpty()->setName(trans('amount', [], 'store_machine_message')));
+        try {
+            $validator->assert($request->all());
+        } catch (AllOfException $e) {
+            return jsonFailResponse(getValidationMessages($e));
+        }
+        $amount = $request->post('amount');
 
         // ---------------------------------------- 冪等性處理 ----------------------------------------
         $requestId = $request->post('request_id');
@@ -1484,24 +1507,186 @@ class TicketController
             return $response ?? jsonFailResponse(trans('request_processing', [], 'message'));
         }
 
+        // ---------------------------------------- 储值前置校验（失败不入账） ----------------------------------------
+        if ($player->status_offline_open == 0) {
+            $this->releaseIdempotent($requestId);
+            return jsonFailResponse(trans('recharge_closed', [], 'message'));
+        }
+
+        $crashCheck = checkMachineCrash($player);
+        if ($crashCheck['crashed']) {
+            $this->releaseIdempotent($requestId);
+            return jsonFailResponse(trans('machine_crashed_cannot_recharge', [], 'message'));
+        }
+
+        /** @var Channel $channel */
+        $channel = Channel::query()->where('department_id', $player->department_id)->first();
+        if (empty($channel)) {
+            $this->releaseIdempotent($requestId);
+            return jsonFailResponse(trans('channel_not_found', [], 'message'));
+        }
+        if ($channel->recharge_status == 0) {
+            $this->releaseIdempotent($requestId);
+            return jsonFailResponse(trans('recharge_closed', [], 'message'));
+        }
+
+        /** @var Currency $currency */
+        $currency = Currency::query()->where('identifying', $channel->currency)->where('status', 1)->whereNull('deleted_at')->select(['id', 'identifying', 'ratio'])->first();
+        if (empty($currency)) {
+            $this->releaseIdempotent($requestId);
+            return jsonFailResponse(trans('currency_no_setting', [], 'message'));
+        }
+        $depositPoint = bcdiv((string)$amount, (string)$currency->ratio, 2);
+        if ($depositPoint <= 0) {
+            $this->releaseIdempotent($requestId);
+            return jsonFailResponse(trans('currency_no_setting', [], 'message'));
+        }
+
+        // ---------------------------------------- 储值入库（独立事务，提交后不因体验券失败回滚） ----------------------------------------
+        try {
+            Db::beginTransaction();
+
+            $depositOrderId = createOrderNo();
+            $depositRecord = new PlayerRechargeRecord();
+            $depositRecord->player_id = $player->id;
+            $depositRecord->talk_user_id = $player->talk_user_id;
+            $depositRecord->department_id = $player->department_id;
+            $depositRecord->tradeno = $depositOrderId;
+            $depositRecord->player_name = $player->name ?? '';
+            $depositRecord->player_phone = $player->phone ?? '';
+            $depositRecord->money = $amount;
+            $depositRecord->inmoney = $amount;
+            $depositRecord->rate = $currency->ratio;
+            $depositRecord->actual_rate = $currency->ratio;
+            $depositRecord->setting_id = 0;
+            $depositRecord->point = $depositPoint;
+            $depositRecord->currency = $channel->currency;
+            $depositRecord->type = PlayerRechargeRecord::TYPE_MACHINE;
+            $depositRecord->status = PlayerRechargeRecord::STATUS_RECHARGED_SUCCESS;
+            $depositRecord->finish_time = date('Y-m-d H:i:s');
+            $depositRecord->save();
+
+            $beforeBalance = WalletService::getBalance($player->id);
+
+            // ✅ Lua 原子性加款（自动同步数据库）
+            $incrementResult = WalletService::atomicIncrement($player->id, $depositPoint);
+            if (!isset($incrementResult['ok']) || $incrementResult['ok'] != 1) {
+                Db::rollBack();
+                $this->releaseIdempotent($requestId);
+                return jsonFailResponse(trans('ticket_open_score_failed', [], 'message'));
+            }
+            $afterBalance = $incrementResult['balance'];
+
+            // 投钞统计（与 rechargeAndWithdraw 同口径）
+            $player->player_extend->machine_put_amount = bcadd((string)$player->player_extend->machine_put_amount, (string)$amount, 2);
+            $player->player_extend->machine_put_point = bcadd((string)$player->player_extend->machine_put_point, (string)$depositPoint, 2);
+            $player->player_extend->recharge_amount = bcadd((string)$player->player_extend->recharge_amount, (string)$depositPoint, 2);
+            $player->push();
+
+            // 金流明细
+            $depositDelivery = new PlayerDeliveryRecord();
+            $depositDelivery->player_id = $player->id;
+            $depositDelivery->department_id = $player->department_id ?? 0;
+            $depositDelivery->device_id = $this->resolveDeviceId($request);
+            $depositDelivery->target = $depositRecord->getTable();
+            $depositDelivery->target_id = $depositRecord->id;
+            $depositDelivery->type = PlayerDeliveryRecord::TYPE_MACHINE;
+            $depositDelivery->source = 'storage_recharge';
+            $depositDelivery->amount = $depositPoint;
+            $depositDelivery->amount_before = $incrementResult['old'] ?? $beforeBalance;
+            $depositDelivery->amount_after = $afterBalance;
+            $depositDelivery->tradeno = $depositOrderId;
+            $depositDelivery->remark = '';
+            $depositDelivery->save();
+
+            Db::commit();
+        } catch (\Exception $e) {
+            if (Db::transactionLevel() > 0) {
+                Db::rollBack();
+            }
+            $this->releaseIdempotent($requestId);
+            Log::error('claimUseExperienceVoucher: 储值入库失败', [
+                'player_id' => $player->id,
+                'error' => $e->getMessage(),
+            ]);
+            return jsonFailResponse(trans('system_error', [], 'message'));
+        }
+
+        // 发送队列消息（与 rechargeAndWithdraw 同口径）
+        try {
+            queueClient::send('game-depositAmount', [
+                'player_id' => $player->id,
+                'amount' => $depositPoint,
+            ]);
+        } catch (\Exception $e) {
+            Log::error('claimUseExperienceVoucher: 投钞队列消息发送失败', [
+                'player_id' => $player->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        $rechargeData = [
+            'order_id' => $depositOrderId,
+            'amount' => (float)$amount,
+            'point' => (float)$depositPoint,
+            'balance' => (float)$afterBalance,
+        ];
+
+        // ---------------------------------------- 体验券领取 + 使用（失败不影响储值） ----------------------------------------
+        $voucher = $this->claimUseExperienceInternal($player, $request);
+
+        if ($voucher['success']) {
+            $response = jsonSuccessResponse(trans('ticket_open_score_success', [], 'message'), array_merge($voucher['data'], [
+                'voucher_result' => true,
+                'reason_code' => '',
+                'reason' => '',
+                'recharge' => $rechargeData,
+                'wallet_locked' => true,
+            ]));
+        } else {
+            $response = jsonSuccessResponse('success', [
+                'voucher_result' => false,
+                'reason_code' => $voucher['reason_code'],
+                'reason' => $voucher['reason'],
+                'balance' => (float)$afterBalance,
+                'wallet_locked' => WalletService::isWalletLocked($player->id),
+                'recharge' => $rechargeData,
+            ]);
+        }
+
+        // 储值已入账：必须保存幂等结果，同 request_id 重试不能重复投钞
+        $this->saveIdempotent($requestId, $response, $operation, $player->id);
+
+        return $response;
+    }
+
+    /**
+     * 体验券领取 + 使用（内部，储值入账后调用）
+     *
+     * 领取判定（与 printVoucherTicket 体验券分支同口径）→ 使用判定（与 scanOpenScore 体验券分支
+     * 同口径）→ 同一事务入库使用。领取与使用同事务：使用失败时领取一并回滚。
+     *
+     * @param Player $player
+     * @param Request $request
+     * @return array ['success' => bool, 'data' => array, 'reason_code' => string, 'reason' => string]
+     */
+    private function claimUseExperienceInternal(Player $player, Request $request): array
+    {
         // ---------------------------------------- 领取判定（与 printVoucherTicket 体验券分支同口径） ----------------------------------------
         if (!$this->isActivityValid()) {
-            $this->releaseIdempotent($requestId);
-            return jsonFailResponse(trans('voucher_activity_ended', [], 'message'));
+            return $this->voucherFail('voucher_activity_ended');
         }
 
         /** @var \app\model\AdminUser $storeAdmin */
         $storeAdmin = \app\model\AdminUser::query()->find($player->store_admin_id);
         if ($storeAdmin && !($storeAdmin->experience_voucher_enabled ?? true)) {
-            $this->releaseIdempotent($requestId);
-            return jsonFailResponse(trans('voucher_activity_ended', [], 'message'));
+            return $this->voucherFail('voucher_activity_ended');
         }
 
         // 防并发重复领取（与 printVoucherTicket 同口径）
         $lockKey = "voucher:lock:player:{$player->id}";
         if (!\support\Redis::set($lockKey, 1, 'EX', 10, 'NX')) {
-            $this->releaseIdempotent($requestId);
-            return jsonFailResponse(trans('operation_busy', [], 'message'));
+            return $this->voucherFail('operation_busy');
         }
 
         try {
@@ -1511,15 +1696,13 @@ class TicketController
             $voucherConfig = config('voucher');
             $expConfig = $voucherConfig['experience'] ?? [];
             if (empty($expConfig['enabled'])) {
-                $this->releaseIdempotent($requestId);
-                return jsonFailResponse(trans('voucher_experience_disabled', [], 'message'));
+                return $this->voucherFail('voucher_experience_disabled');
             }
 
             // 检查是否是新用户
             $registerAfter = $expConfig['register_after'] ?? '2026-07-01 00:00:00';
             if ($player->created_at < $registerAfter) {
-                $this->releaseIdempotent($requestId);
-                return jsonFailResponse(trans('voucher_experience_not_new_user', [], 'message'));
+                return $this->voucherFail('voucher_experience_not_new_user');
             }
 
             // 检查每日领取次数
@@ -1532,8 +1715,7 @@ class TicketController
                 ->whereNull('deleted_at')
                 ->count();
             if ($todayCount >= $dailyLimit) {
-                $this->releaseIdempotent($requestId);
-                return jsonFailResponse(trans('voucher_experience_daily_limit', [], 'message'));
+                return $this->voucherFail('voucher_experience_daily_limit');
             }
 
             // 检查总领取次数
@@ -1544,8 +1726,7 @@ class TicketController
                 ->whereNull('deleted_at')
                 ->count();
             if ($totalCount >= $totalLimit) {
-                $this->releaseIdempotent($requestId);
-                return jsonFailResponse(trans('voucher_experience_total_limit', ['{limit}' => $totalLimit], 'message'));
+                return $this->voucherFail('voucher_experience_total_limit', ['{limit}' => $totalLimit]);
             }
 
             // 体验券打码判定：第一张免检，第二张起验证昨日打码
@@ -1554,8 +1735,7 @@ class TicketController
                 $yesterdayStatDate = $isAfter8am ? date('Y-m-d', strtotime('-1 day')) : date('Y-m-d', strtotime('-2 days'));
                 $yesterdayBetAmount = $this->getPlayerBetAmount($player->id, $yesterdayStart, $yesterdayEnd, $yesterdayStatDate);
                 if ($yesterdayBetAmount < $betThreshold) {
-                    $this->releaseIdempotent($requestId);
-                    return jsonFailResponse(trans('voucher_experience_bet_insufficient', ['{amount}' => number_format($betThreshold)], 'message'));
+                    return $this->voucherFail('voucher_experience_bet_insufficient', ['{amount}' => number_format($betThreshold)]);
                 }
             }
 
@@ -1565,14 +1745,12 @@ class TicketController
             // ---------------------------------------- 使用判定（与 scanOpenScore 体验券使用同口径） ----------------------------------------
             $crashCheck = checkMachineCrash($player);
             if ($crashCheck['crashed']) {
-                $this->releaseIdempotent($requestId);
-                return jsonFailResponse(trans('machine_crashed_cannot_open_score', [], 'message'));
+                return $this->voucherFail('machine_crashed_cannot_open_score');
             }
 
             $useFail = $this->checkVoucherUseEligibility($player);
             if ($useFail !== null) {
-                $this->releaseIdempotent($requestId);
-                return jsonFailResponse($useFail['message']);
+                return $this->voucherFail($useFail['code'], [], $useFail['message']);
             }
 
             // ---------------------------------------- 入库 + 使用（同一事务） ----------------------------------------
@@ -1642,8 +1820,7 @@ class TicketController
             $incrementResult = WalletService::atomicIncrement($player->id, $score);
             if (!isset($incrementResult['ok']) || $incrementResult['ok'] != 1) {
                 Db::rollBack();
-                $this->releaseIdempotent($requestId);
-                return jsonFailResponse(trans('ticket_open_score_failed', [], 'message'));
+                return $this->voucherFail('ticket_open_score_failed');
             }
             $currentBalance = $incrementResult['balance'];
 
@@ -1682,39 +1859,56 @@ class TicketController
             // 🔒 使用后锁定钱包（与 scanOpenScore 福利/体验券分支同口径）
             WalletService::lockWallet($player->id, 'ticket_type_' . TicketRecord::TYPE_EXPERIENCE);
 
-            $response = jsonSuccessResponse(trans('ticket_open_score_success', [], 'message'), [
-                'order_id' => $orderId,
-                'score' => $score,
-                'balance' => $currentBalance,
-                'wallet_locked' => true,
-            ]);
-            $this->saveIdempotent($requestId, $response, $operation, $player->id);
-
-            return $response;
+            return [
+                'success' => true,
+                'data' => [
+                    'order_id' => $orderId,
+                    'score' => $score,
+                    'balance' => $currentBalance,
+                ],
+                'reason_code' => '',
+                'reason' => '',
+            ];
         } catch (BusinessException $e) {
             if (Db::transactionLevel() > 0) {
                 Db::rollBack();
             }
-            $this->releaseIdempotent($requestId);
             Log::error('claimUseExperienceVoucher: 业务异常', [
                 'player_id' => $player->id,
                 'error' => $e->getMessage(),
             ]);
-            return jsonFailResponse($e->getMessage());
+            return $this->voucherFail('ticket_open_score_failed', [], $e->getMessage());
         } catch (\Exception $e) {
             if (Db::transactionLevel() > 0) {
                 Db::rollBack();
             }
-            $this->releaseIdempotent($requestId);
             Log::error('claimUseExperienceVoucher: 系统异常', [
                 'player_id' => $player->id,
                 'error' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
             ]);
-            return jsonFailResponse(trans('ticket_open_score_failed', [], 'message') . ': ' . $e->getMessage());
+            return $this->voucherFail('ticket_open_score_failed', [], trans('ticket_open_score_failed', [], 'message') . ': ' . $e->getMessage());
         } finally {
             \support\Redis::del($lockKey);
         }
+    }
+
+    /**
+     * 构建体验券领取/使用失败返回（code 为 message key）
+     *
+     * @param string $code
+     * @param array $params
+     * @param string|null $reason 已翻译文案（缺省按 code 翻译）
+     * @return array ['success' => false, 'data' => [], 'reason_code' => string, 'reason' => string]
+     */
+    private function voucherFail(string $code, array $params = [], ?string $reason = null): array
+    {
+        return [
+            'success' => false,
+            'data' => [],
+            'reason_code' => $code,
+            'reason' => $reason ?? trans($code, $params, 'message'),
+        ];
     }
 
     /**
