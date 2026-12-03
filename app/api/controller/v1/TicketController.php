@@ -1503,7 +1503,7 @@ class TicketController
             }
             if (!empty($committedDeposit)) {
                 $this->saveDepositIdempotent(
-                    $request->post('request_id'),
+                    (string)($request->post('request_id') ?? ''),
                     $committedDeposit,
                     'voucher-claim-use:' . $player->id,
                     $player->id
@@ -1542,7 +1542,9 @@ class TicketController
         $amount = $request->post('amount');
 
         // ---------------------------------------- 冪等性處理 ----------------------------------------
+        // request_id 归一化为字符串（strict_types 下 ?string 参数不接受 int）
         $requestId = $request->post('request_id');
+        $requestId = $requestId === null ? null : (string)$requestId;
         $operation = 'voucher-claim-use:' . $player->id;
 
         // 超时重试：同一 request_id 的储值已入账（中间记录）时跳过储值，只补跑体验券，避免重复投钞
@@ -1626,7 +1628,8 @@ class TicketController
             $beforeBalance = WalletService::getBalance($player->id);
 
             // ✅ Lua 原子性加款（自动同步数据库）
-            $incrementResult = WalletService::atomicIncrement($player->id, $depositPoint);
+            // 注意：本文件 declare(strict_types=1)，bcdiv 返回字符串，必须显式转 float
+            $incrementResult = WalletService::atomicIncrement($player->id, (float)$depositPoint);
             if (!isset($incrementResult['ok']) || $incrementResult['ok'] != 1) {
                 Db::rollBack();
                 $this->releaseIdempotent($requestId);
@@ -1681,7 +1684,7 @@ class TicketController
                 'player_id' => $player->id,
                 'error' => $e->getMessage(),
             ]);
-            return jsonFailResponse(trans('system_error', [], 'message'));
+            return jsonFailResponse(trans('system_error', [], 'message') . ': ' . $e->getMessage());
         }
 
         $rechargeData = $committedDeposit;
