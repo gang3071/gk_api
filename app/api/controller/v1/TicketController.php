@@ -1390,18 +1390,25 @@ class TicketController
      * 体验券/福利券使用资格判定（scanOpenScore 福利/体验券分支同口径）
      *
      * @param Player $player
+     * @param float $excludeAmount 不计入余额门槛的金额（储值触发场景传本次投钞点数，投钞为玩家自有资金不应卡券）
      * @return array|null 可使用返回 null，否则返回 ['code' => message key, 'message' => 翻译后的失败原因]（异常按不可用处理）
      */
-    private function checkVoucherUseEligibility(Player $player): ?array
+    private function checkVoucherUseEligibility(Player $player, float $excludeAmount = 0.0): ?array
     {
         // 活动有效期
         $activityEndTime = (string)config('welfare_ticket.activity_end_time', '');
         if (!empty($activityEndTime) && time() > strtotime($activityEndTime)) {
+            Log::info('checkVoucherUseEligibility: 拦截-活动已结束', [
+                'player_id' => $player->id,
+                'activity_end_time' => $activityEndTime,
+            ]);
             return $this->useEligibilityFail('welfare_activity_expired');
         }
 
         // 钱包锁定不能使用
-        if (WalletService::isWalletLocked($player->id)) {
+        $walletLocked = WalletService::isWalletLocked($player->id);
+        if ($walletLocked) {
+            Log::info('checkVoucherUseEligibility: 拦截-钱包已锁定', ['player_id' => $player->id]);
             return $this->useEligibilityFail('wallet_locked');
         }
 
@@ -1421,6 +1428,11 @@ class TicketController
                 try {
                     $services = MachineServices::createServices($machine, $lang);
                     if ((int)($services->reward_status ?? 0) === 1) {
+                        Log::info('checkVoucherUseEligibility: 拦截-机台开奖中', [
+                            'player_id' => $player->id,
+                            'machine_id' => $machine->id,
+                            'machine_code' => $machine->code,
+                        ]);
                         return $this->useEligibilityFail('ticket_machine_is_opening', ['{code}' => $machine->code]);
                     }
                 } catch (Throwable $e) {
@@ -1437,13 +1449,37 @@ class TicketController
         }
 
         // 钱包余额 + 机台分数不能超过使用上限
+        // 储值触发场景：本次投钞金额（excludeAmount）不计入门槛——投钞是玩家自有资金，不应卡券
         $openScoreLimit = (float)config('welfare_ticket.open_score_limit', 100);
         $currentWalletBalance = WalletService::getBalance($player->id);
-        $totalBalance = bcadd((string)$currentWalletBalance, (string)$machineScores, 2);
+        $balanceForCheck = bcsub((string)$currentWalletBalance, (string)$excludeAmount, 2);
+        if ((float)$balanceForCheck < 0) {
+            $balanceForCheck = '0.00';
+        }
+        $totalBalance = bcadd($balanceForCheck, (string)$machineScores, 2);
 
         if ((float)$totalBalance > $openScoreLimit) {
+            Log::info('checkVoucherUseEligibility: 拦截-余额超使用上限', [
+                'player_id' => $player->id,
+                'wallet_balance' => $currentWalletBalance,
+                'exclude_deposit' => $excludeAmount,
+                'balance_for_check' => (float)$balanceForCheck,
+                'machine_scores' => (float)$machineScores,
+                'total_balance' => (float)$totalBalance,
+                'open_score_limit' => $openScoreLimit,
+            ]);
             return $this->useEligibilityFail('ticket_wallet_balance_too_high', ['{limit}' => $openScoreLimit]);
         }
+
+        Log::info('checkVoucherUseEligibility: 通过', [
+            'player_id' => $player->id,
+            'wallet_balance' => $currentWalletBalance,
+            'exclude_deposit' => $excludeAmount,
+            'balance_for_check' => (float)$balanceForCheck,
+            'machine_scores' => (float)$machineScores,
+            'total_balance' => (float)$totalBalance,
+            'open_score_limit' => $openScoreLimit,
+        ]);
 
         return null;
     }
@@ -1467,7 +1503,8 @@ class TicketController
      * 1. 储值入库（与 storageRechargeAndWithdraw / MachineController::rechargeAndWithdraw 同口径：
      *    充值订单 TYPE_MACHINE + 钱包加款 + 投钞统计 + 金流明细 + 投钞队列消息）
      * 2. 领取体验券入库（与 printVoucherTicket 体验券分支同口径）
-     * 3. 直接使用（与 scanOpenScore 体验券使用同口径：票据核销 + 充值订单 + 金流明细 + 锁钱包）
+     * 3. 直接使用（与 scanOpenScore 体验券使用同口径：票据核销 + 充值订单 + 金流明细 + 锁钱包）；
+     *    余额门槛 open_score_limit 按投钞前余额判定——本次投钞不计入（投钞是玩家自有资金，不应卡券）
      *
      * amount（投钞金额）必填。失败语义：储值独立入账——储值入账提交后，体验券领取/使用失败
      * 不回滚储值，响应返回 voucher_result=false + reason_code/reason；储值自身校验失败（金额非法、
@@ -1692,6 +1729,15 @@ class TicketController
         // 立即写"储值已入账"中间记录（覆盖30秒占位）：超时/崩溃后同 request_id 重试可跳过储值
         $this->saveDepositIdempotent($requestId, $rechargeData, $operation, $player->id);
 
+        Log::info('claimUseExperienceVoucher: 储值入账成功', [
+            'player_id' => $player->id,
+            'request_id' => $requestId,
+            'deposit_order_id' => $rechargeData['order_id'] ?? '',
+            'amount' => $rechargeData['amount'] ?? 0,
+            'point' => $rechargeData['point'] ?? 0,
+            'balance_after_deposit' => $rechargeData['balance'] ?? 0,
+        ]);
+
         // 发送队列消息（与 rechargeAndWithdraw 同口径）
         try {
             queueClient::send('game-depositAmount', [
@@ -1717,18 +1763,25 @@ class TicketController
      *
      * @param Player $player
      * @param Request $request
+     * @param float $depositPoint 本次投钞点数（余额门槛判定时排除，见 checkVoucherUseEligibility）
      * @return array ['success' => bool, 'data' => array, 'reason_code' => string, 'reason' => string]
      */
-    private function claimUseExperienceInternal(Player $player, Request $request): array
+    private function claimUseExperienceInternal(Player $player, Request $request, float $depositPoint = 0.0): array
     {
         // ---------------------------------------- 领取判定（与 printVoucherTicket 体验券分支同口径） ----------------------------------------
         if (!$this->isActivityValid()) {
+            Log::info('claimUseExperienceInternal: 拦截-活动已结束', ['player_id' => $player->id]);
             return $this->voucherFail('voucher_activity_ended');
         }
 
         /** @var \app\model\AdminUser $storeAdmin */
         $storeAdmin = \app\model\AdminUser::query()->find($player->store_admin_id);
         if ($storeAdmin && !($storeAdmin->experience_voucher_enabled ?? true)) {
+            Log::info('claimUseExperienceInternal: 拦截-店铺未开启体验券', [
+                'player_id' => $player->id,
+                'store_admin_id' => $player->store_admin_id,
+                'experience_voucher_enabled' => $storeAdmin->experience_voucher_enabled ?? null,
+            ]);
             return $this->voucherFail('voucher_activity_ended');
         }
 
@@ -1745,12 +1798,18 @@ class TicketController
             $voucherConfig = config('voucher');
             $expConfig = $voucherConfig['experience'] ?? [];
             if (empty($expConfig['enabled'])) {
+                Log::info('claimUseExperienceInternal: 拦截-体验券功能未启用', ['player_id' => $player->id]);
                 return $this->voucherFail('voucher_experience_disabled');
             }
 
             // 检查是否是新用户
             $registerAfter = $expConfig['register_after'] ?? '2026-07-01 00:00:00';
             if ($player->created_at < $registerAfter) {
+                Log::info('claimUseExperienceInternal: 拦截-非新用户', [
+                    'player_id' => $player->id,
+                    'player_created_at' => (string)$player->created_at,
+                    'register_after' => $registerAfter,
+                ]);
                 return $this->voucherFail('voucher_experience_not_new_user');
             }
 
@@ -1764,6 +1823,11 @@ class TicketController
                 ->whereNull('deleted_at')
                 ->count();
             if ($todayCount >= $dailyLimit) {
+                Log::info('claimUseExperienceInternal: 拦截-今日领取次数已满', [
+                    'player_id' => $player->id,
+                    'today_claimed' => $todayCount,
+                    'daily_limit' => $dailyLimit,
+                ]);
                 return $this->voucherFail('voucher_experience_daily_limit');
             }
 
@@ -1775,15 +1839,26 @@ class TicketController
                 ->whereNull('deleted_at')
                 ->count();
             if ($totalCount >= $totalLimit) {
+                Log::info('claimUseExperienceInternal: 拦截-总量已达上限', [
+                    'player_id' => $player->id,
+                    'total_claimed' => $totalCount,
+                    'total_limit' => $totalLimit,
+                ]);
                 return $this->voucherFail('voucher_experience_total_limit', ['{limit}' => $totalLimit]);
             }
 
             // 体验券打码判定：第一张免检，第二张起验证昨日打码
-            if ($storeAdmin && $storeAdmin->experience_bet_check_enabled && $totalCount > 0) {
+            $betCheckEnabled = (bool)($storeAdmin && $storeAdmin->experience_bet_check_enabled && $totalCount > 0);
+            if ($betCheckEnabled) {
                 $betThreshold = $expConfig['bet_threshold'] ?? 20000;
                 $yesterdayStatDate = $isAfter8am ? date('Y-m-d', strtotime('-1 day')) : date('Y-m-d', strtotime('-2 days'));
                 $yesterdayBetAmount = $this->getPlayerBetAmount($player->id, $yesterdayStart, $yesterdayEnd, $yesterdayStatDate);
                 if ($yesterdayBetAmount < $betThreshold) {
+                    Log::info('claimUseExperienceInternal: 拦截-昨日打码不足', [
+                        'player_id' => $player->id,
+                        'yesterday_bet_amount' => $yesterdayBetAmount,
+                        'bet_threshold' => $betThreshold,
+                    ]);
                     return $this->voucherFail('voucher_experience_bet_insufficient', ['{amount}' => number_format($betThreshold)]);
                 }
             }
@@ -1791,14 +1866,34 @@ class TicketController
             // 使用配置中的固定分数（与 printVoucherTicket 体验券分支一致，不接受客户端传分）
             $score = (float)($expConfig['score'] ?? 1000);
 
+            Log::info('claimUseExperienceInternal: 领取判定通过', [
+                'player_id' => $player->id,
+                'today_claimed' => $todayCount,
+                'daily_limit' => $dailyLimit,
+                'total_claimed' => $totalCount,
+                'total_limit' => $totalLimit,
+                'bet_check_enabled' => $betCheckEnabled,
+                'score' => $score,
+            ]);
+
             // ---------------------------------------- 使用判定（与 scanOpenScore 体验券使用同口径） ----------------------------------------
             $crashCheck = checkMachineCrash($player);
             if ($crashCheck['crashed']) {
+                Log::info('claimUseExperienceInternal: 拦截-爆机', [
+                    'player_id' => $player->id,
+                    'current_amount' => $crashCheck['current_amount'] ?? null,
+                    'crash_amount' => $crashCheck['crash_amount'] ?? null,
+                ]);
                 return $this->voucherFail('machine_crashed_cannot_open_score');
             }
 
-            $useFail = $this->checkVoucherUseEligibility($player);
+            $useFail = $this->checkVoucherUseEligibility($player, $depositPoint);
             if ($useFail !== null) {
+                Log::info('claimUseExperienceInternal: 拦截-使用资格不通过', [
+                    'player_id' => $player->id,
+                    'reason_code' => $useFail['code'],
+                    'reason' => $useFail['message'],
+                ]);
                 return $this->voucherFail($useFail['code'], [], $useFail['message']);
             }
 
@@ -1913,6 +2008,15 @@ class TicketController
 
             // 🔒 使用后锁定钱包（与 scanOpenScore 福利/体验券分支同口径）
             WalletService::lockWallet($player->id, 'ticket_type_' . TicketRecord::TYPE_EXPERIENCE);
+
+            Log::info('claimUseExperienceInternal: 体验券领取并使用成功', [
+                'player_id' => $player->id,
+                'order_id' => $orderId,
+                'ticket_id' => $ticket->id,
+                'score' => $score,
+                'balance' => $currentBalance,
+                'wallet_locked' => true,
+            ]);
 
             return [
                 'success' => true,
@@ -2059,7 +2163,7 @@ class TicketController
     {
         // 券流程任何异常都不允许再向外抛出（储值已入账，必须给出明确响应）
         try {
-            $voucher = $this->claimUseExperienceInternal($player, $request);
+            $voucher = $this->claimUseExperienceInternal($player, $request, (float)($rechargeData['point'] ?? 0));
         } catch (\Throwable $e) {
             Log::error('claimUseExperienceVoucher: 体验券处理异常', [
                 'player_id' => $player->id,
@@ -2073,6 +2177,14 @@ class TicketController
                 trans('ticket_open_score_failed', [], 'message') . ': ' . $e->getMessage()
             );
         }
+
+        Log::info('finishClaimUseExperience: 体验券处理结果', [
+            'player_id' => $player->id,
+            'request_id' => $requestId,
+            'success' => $voucher['success'],
+            'reason_code' => $voucher['reason_code'] ?? '',
+            'reason' => $voucher['reason'] ?? '',
+        ]);
 
         if ($voucher['success']) {
             $response = jsonSuccessResponse(trans('ticket_open_score_success', [], 'message'), array_merge($voucher['data'], [
