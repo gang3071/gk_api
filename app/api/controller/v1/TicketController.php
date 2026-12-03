@@ -1475,7 +1475,13 @@ class TicketController
      *
      * 响应：code=200 表示储值已入账，体验券结果看 voucher_result（true 时含 order_id/score/balance，
      * false 时含 reason_code/reason），recharge 为投钞订单信息（order_id/amount/point/balance）。
-     * 储值入账后的所有响应均保存幂等结果，同 request_id 重试不会重复投钞。
+     *
+     * request_id 幂等（与项目其它接口同一套 IdempotentTrait 口径，保证超时可重试）：
+     * - 并发占位 30 秒内重复请求返回 request_processing（与其它接口一致）；
+     * - 储值提交后立即写"储值已入账"中间记录（15 分钟），同 request_id 重试跳过储值、
+     *   只补跑体验券，超时/崩溃/重试都不会重复投钞；
+     * - 全部成功后保存最终响应（15 分钟），重试直接返回缓存响应（与其它接口一致）；
+     * - 体验券失败不缓存最终结果，同 request_id 重试可补跑体验券（与其它接口失败可重试一致）。
      *
      * @param Request $request
      * @return Response
@@ -1498,6 +1504,17 @@ class TicketController
         // ---------------------------------------- 冪等性處理 ----------------------------------------
         $requestId = $request->post('request_id');
         $operation = 'voucher-claim-use:' . $player->id;
+
+        // 超时重试：同一 request_id 的储值已入账（中间记录）时跳过储值，只补跑体验券，避免重复投钞
+        $depositCached = $this->getIdempotentRaw($requestId);
+        if (is_array($depositCached) && ($depositCached['status'] ?? '') === 'deposit_done') {
+            Log::info('claimUseExperienceVoucher: 储值已入账，跳过储值补跑体验券', [
+                'player_id' => $player->id,
+                'request_id' => $requestId,
+            ]);
+            return $this->finishClaimUseExperience($player, $request, (array)($depositCached['deposit'] ?? []), $requestId, $operation);
+        }
+
         $idempotentResponse = $this->checkIdempotent($requestId, $operation, $player->id);
         if ($idempotentResponse !== null) {
             return $idempotentResponse;
@@ -1600,7 +1617,7 @@ class TicketController
             $depositDelivery->save();
 
             Db::commit();
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             if (Db::transactionLevel() > 0) {
                 Db::rollBack();
             }
@@ -1612,19 +1629,6 @@ class TicketController
             return jsonFailResponse(trans('system_error', [], 'message'));
         }
 
-        // 发送队列消息（与 rechargeAndWithdraw 同口径）
-        try {
-            queueClient::send('game-depositAmount', [
-                'player_id' => $player->id,
-                'amount' => $depositPoint,
-            ]);
-        } catch (\Exception $e) {
-            Log::error('claimUseExperienceVoucher: 投钞队列消息发送失败', [
-                'player_id' => $player->id,
-                'error' => $e->getMessage(),
-            ]);
-        }
-
         $rechargeData = [
             'order_id' => $depositOrderId,
             'amount' => (float)$amount,
@@ -1632,32 +1636,24 @@ class TicketController
             'balance' => (float)$afterBalance,
         ];
 
-        // ---------------------------------------- 体验券领取 + 使用（失败不影响储值） ----------------------------------------
-        $voucher = $this->claimUseExperienceInternal($player, $request);
+        // 立即写"储值已入账"中间记录（覆盖30秒占位）：超时/崩溃后同 request_id 重试可跳过储值
+        $this->saveDepositIdempotent($requestId, $rechargeData, $operation, $player->id);
 
-        if ($voucher['success']) {
-            $response = jsonSuccessResponse(trans('ticket_open_score_success', [], 'message'), array_merge($voucher['data'], [
-                'voucher_result' => true,
-                'reason_code' => '',
-                'reason' => '',
-                'recharge' => $rechargeData,
-                'wallet_locked' => true,
-            ]));
-        } else {
-            $response = jsonSuccessResponse('success', [
-                'voucher_result' => false,
-                'reason_code' => $voucher['reason_code'],
-                'reason' => $voucher['reason'],
-                'balance' => (float)$afterBalance,
-                'wallet_locked' => WalletService::isWalletLocked($player->id),
-                'recharge' => $rechargeData,
+        // 发送队列消息（与 rechargeAndWithdraw 同口径）
+        try {
+            queueClient::send('game-depositAmount', [
+                'player_id' => $player->id,
+                'amount' => $depositPoint,
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('claimUseExperienceVoucher: 投钞队列消息发送失败', [
+                'player_id' => $player->id,
+                'error' => $e->getMessage(),
             ]);
         }
 
-        // 储值已入账：必须保存幂等结果，同 request_id 重试不能重复投钞
-        $this->saveIdempotent($requestId, $response, $operation, $player->id);
-
-        return $response;
+        // ---------------------------------------- 体验券领取 + 使用（失败不影响储值，且可重试补跑） ----------------------------------------
+        return $this->finishClaimUseExperience($player, $request, $rechargeData, $requestId, $operation);
     }
 
     /**
@@ -1878,7 +1874,7 @@ class TicketController
                 'error' => $e->getMessage(),
             ]);
             return $this->voucherFail('ticket_open_score_failed', [], $e->getMessage());
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             if (Db::transactionLevel() > 0) {
                 Db::rollBack();
             }
@@ -1909,6 +1905,142 @@ class TicketController
             'reason_code' => $code,
             'reason' => $reason ?? trans($code, $params, 'message'),
         ];
+    }
+
+    /**
+     * 读取幂等记录原始数据（识别"储值已入账"中间记录，供超时重试跳过储值）
+     *
+     * Redis 异常时不阻塞业务（返回 null 走正常流程，与 IdempotentTrait 降级策略一致）。
+     *
+     * @param string|null $requestId
+     * @return array|null
+     */
+    private function getIdempotentRaw(?string $requestId): ?array
+    {
+        if (empty($requestId)) {
+            return null;
+        }
+
+        try {
+            $raw = \support\Redis::connection()->get($this->getIdempotentKeyPrefix() . $requestId);
+            if ($raw === false || $raw === null) {
+                return null;
+            }
+            $data = json_decode($raw, true);
+
+            return is_array($data) ? $data : null;
+        } catch (\Throwable $e) {
+            Log::error('claimUseExperienceVoucher: 幂等记录读取失败', [
+                'request_id' => $requestId,
+                'error' => $e->getMessage(),
+            ]);
+            return null;
+        }
+    }
+
+    /**
+     * 写入"储值已入账"中间幂等记录（覆盖占位，TTL 与最终记录一致）
+     *
+     * 储值提交后立即调用：进程崩溃/超时后同 request_id 重试可凭此记录跳过储值，
+     * 只补跑体验券，保证同一 request_id 储值至多入账一次。
+     *
+     * @param string|null $requestId
+     * @param array $rechargeData 储值订单信息（order_id/amount/point/balance）
+     * @param string $operation
+     * @param int|null $playerId
+     * @return void
+     */
+    private function saveDepositIdempotent(?string $requestId, array $rechargeData, string $operation, ?int $playerId = null): void
+    {
+        if (empty($requestId)) {
+            return;
+        }
+
+        try {
+            $data = [
+                'status' => 'deposit_done',
+                'deposit' => $rechargeData,
+                'operation' => $operation,
+                'player_id' => $playerId,
+                'created_at' => time(),
+            ];
+            \support\Redis::connection()->setex(
+                $this->getIdempotentKeyPrefix() . $requestId,
+                $this->getIdempotentTtl(),
+                json_encode($data, JSON_UNESCAPED_UNICODE)
+            );
+
+            Log::info('claimUseExperienceVoucher: 储值幂等中间记录已保存', [
+                'player_id' => $playerId,
+                'request_id' => $requestId,
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('claimUseExperienceVoucher: 储值幂等中间记录保存失败', [
+                'player_id' => $playerId,
+                'request_id' => $requestId,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * 体验券领取+使用收尾：执行券流程并组装响应（储值已入账后的公共出口）
+     *
+     * 幂等口径（与项目其它接口一致）：成功保存最终响应（重试直接返回缓存）；
+     * 失败不缓存最终结果、刷新"储值已入账"中间记录，同 request_id 重试跳过储值只补跑体验券。
+     *
+     * @param Player $player
+     * @param Request $request
+     * @param array $rechargeData 储值订单信息（order_id/amount/point/balance）
+     * @param string|null $requestId
+     * @param string $operation
+     * @return Response
+     */
+    private function finishClaimUseExperience(Player $player, Request $request, array $rechargeData, ?string $requestId, string $operation): Response
+    {
+        // 券流程任何异常都不允许再向外抛出（储值已入账，必须给出明确响应）
+        try {
+            $voucher = $this->claimUseExperienceInternal($player, $request);
+        } catch (\Throwable $e) {
+            Log::error('claimUseExperienceVoucher: 体验券处理异常', [
+                'player_id' => $player->id,
+                'request_id' => $requestId,
+                'error' => $e->getMessage(),
+                'trace' => $e->getTraceAsString(),
+            ]);
+            $voucher = $this->voucherFail(
+                'ticket_open_score_failed',
+                [],
+                trans('ticket_open_score_failed', [], 'message') . ': ' . $e->getMessage()
+            );
+        }
+
+        if ($voucher['success']) {
+            $response = jsonSuccessResponse(trans('ticket_open_score_success', [], 'message'), array_merge($voucher['data'], [
+                'voucher_result' => true,
+                'reason_code' => '',
+                'reason' => '',
+                'recharge' => $rechargeData,
+                'wallet_locked' => true,
+            ]));
+
+            // 成功才保存最终幂等记录（覆盖中间记录）
+            $this->saveIdempotent($requestId, $response, $operation, $player->id);
+
+            return $response;
+        }
+
+        // 券失败：不保存最终记录，刷新"储值已入账"中间记录，同 request_id 重试可补跑体验券
+        $this->saveDepositIdempotent($requestId, $rechargeData, $operation, $player->id);
+
+        return jsonSuccessResponse('success', [
+            'voucher_result' => false,
+            'reason_code' => $voucher['reason_code'],
+            'reason' => $voucher['reason'],
+            'balance' => (float)WalletService::getBalance($player->id),
+            'wallet_locked' => WalletService::isWalletLocked($player->id),
+            'recharge' => $rechargeData,
+        ]);
     }
 
     /**
