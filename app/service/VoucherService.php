@@ -19,13 +19,36 @@ class VoucherService
      */
     public static function getClaimableCounts(Player $player): array
     {
+        $detail = self::getClaimableDetail($player);
+
+        return [
+            'experience' => $detail['experience'],
+            'welfare' => $detail['welfare'],
+        ];
+    }
+
+    /**
+     * 获取玩家今日可领取的体验券/福利券数量及不可领原因
+     *
+     * @param Player $player
+     * @return array [
+     *     'experience' => int,
+     *     'welfare' => int,
+     *     'experience_reason_code' => string, 不可领原因 message key，可领时为空串
+     *     'experience_reason' => string, 不可领原因文案（已翻译），可领时为空串
+     *     'welfare_reason_code' => string,
+     *     'welfare_reason' => string,
+     * ]
+     */
+    public static function getClaimableDetail(Player $player): array
+    {
         $voucherConfig = config('voucher');
 
         // 检查活动有效期
         $activityEndTime = $voucherConfig['activity']['end_time'] ?? '';
         $forceEnable = $voucherConfig['activity']['force_enable'] ?? false;
         if (!$forceEnable && $activityEndTime && date('Y-m-d H:i:s') > $activityEndTime) {
-            return ['experience' => 0, 'welfare' => 0];
+            return self::buildDetail(0, 0, 'voucher_activity_ended', 'voucher_activity_ended');
         }
 
         // 时间区间：以每天08:00:00作为分界点
@@ -56,6 +79,10 @@ class VoucherService
 
         $claimableExperience = 0;
         $claimableWelfare = 0;
+        $experienceReasonCode = '';
+        $experienceReasonParams = [];
+        $welfareReasonCode = '';
+        $welfareReasonParams = [];
 
         /** @var AdminUser $storeAdmin */
         $storeAdmin = \app\model\AdminUser::query()->find($player->store_admin_id);
@@ -93,14 +120,33 @@ class VoucherService
                 $betCheckPassed = $yesterdayBetAmount >= $betThreshold;
             }
 
-            if ($isNewUser && !$isDailyLimitReached && !$isTotalLimitReached && $betCheckPassed) {
+            // 不可领原因（与判定条件同优先级：非新用户 > 今日限额 > 总量限额 > 打码不足）
+            if (!$isNewUser) {
+                $experienceReasonCode = 'voucher_experience_not_new_user';
+            } elseif ($isDailyLimitReached) {
+                $experienceReasonCode = 'voucher_experience_daily_limit';
+            } elseif ($isTotalLimitReached) {
+                $experienceReasonCode = 'voucher_experience_total_limit';
+                $experienceReasonParams = ['{limit}' => $totalLimit];
+            } elseif (!$betCheckPassed) {
+                $experienceReasonCode = 'voucher_experience_bet_insufficient';
+                $experienceReasonParams = ['{amount}' => number_format($betThreshold)];
+            } else {
                 $claimableExperience = $dailyLimit - $claimedToday;
             }
+        } else {
+            $experienceReasonCode = 'voucher_experience_disabled';
         }
 
         // ---- 福利券可领数量 ----
         $welfareConfig = $voucherConfig['welfare'] ?? [];
         $todayWelfareConfig = $voucherConfig['today_welfare'] ?? [];
+        $welfareStoreEnabled = $storeAdmin?->welfare_voucher_enabled ?? true;
+        $todayRulesActive = !empty($todayWelfareConfig['enabled']) && !empty($todayWelfareConfig['rules']);
+        $yesterdayRulesActive = !empty($welfareConfig['enabled']) && !empty($welfareConfig['rules']);
+
+        // 达标档位数（用于区分"打码不足"与"今日已领取"）
+        $qualifiedWelfare = 0;
 
         $claimedWelfareRecords = [];
         if (!empty($welfareConfig['enabled']) || !empty($todayWelfareConfig['enabled'])) {
@@ -116,11 +162,12 @@ class VoucherService
         }
 
         // 今日福利券规则
-        if (!empty($todayWelfareConfig['enabled']) && !empty($todayWelfareConfig['rules']) && ($storeAdmin?->welfare_voucher_enabled ?? true)) {
+        if ($todayRulesActive && $welfareStoreEnabled) {
             foreach ($todayWelfareConfig['rules'] as $rule) {
                 if ($todayBetAmount < $rule['bet_amount']) {
                     continue;
                 }
+                $qualifiedWelfare++;
                 $isClaimed = false;
                 foreach ($claimedWelfareRecords as $record) {
                     $extraData = $record['extra_data'] ?? null;
@@ -141,7 +188,7 @@ class VoucherService
         }
 
         // 昨日福利券规则（仅最高档位可领）
-        if (!empty($welfareConfig['enabled']) && !empty($welfareConfig['rules']) && ($storeAdmin?->welfare_voucher_enabled ?? true)) {
+        if ($yesterdayRulesActive && $welfareStoreEnabled) {
             $maxQualifiedScore = 0;
             foreach ($welfareConfig['rules'] as $rule) {
                 if ($yesterdayBetAmount >= $rule['bet_amount']) {
@@ -158,6 +205,7 @@ class VoucherService
                     continue;
                 }
 
+                $qualifiedWelfare++;
                 $isClaimed = false;
                 foreach ($claimedWelfareRecords as $record) {
                     $extraData = $record['extra_data'] ?? null;
@@ -177,9 +225,48 @@ class VoucherService
             }
         }
 
+        // 不可领原因
+        if ($claimableWelfare === 0) {
+            if (!$welfareStoreEnabled || (!$todayRulesActive && !$yesterdayRulesActive)) {
+                $welfareReasonCode = 'voucher_welfare_disabled';
+            } elseif ($qualifiedWelfare > 0) {
+                // 达标档位今日均已领取
+                $welfareReasonCode = 'voucher_condition_daily_claimed';
+            } elseif ($yesterdayRulesActive) {
+                $welfareReasonCode = 'voucher_welfare_yesterday_bet_insufficient';
+            } else {
+                $welfareReasonCode = 'voucher_welfare_today_bet_insufficient';
+            }
+        }
+
+        return self::buildDetail(
+            $claimableExperience,
+            $claimableWelfare,
+            $experienceReasonCode,
+            $welfareReasonCode,
+            $experienceReasonParams,
+            $welfareReasonParams
+        );
+    }
+
+    /**
+     * 构建 getClaimableDetail 返回值（reason 文案由 message key 翻译）
+     */
+    private static function buildDetail(
+        int $experience,
+        int $welfare,
+        string $experienceReasonCode,
+        string $welfareReasonCode,
+        array $experienceReasonParams = [],
+        array $welfareReasonParams = []
+    ): array {
         return [
-            'experience' => $claimableExperience,
-            'welfare' => $claimableWelfare,
+            'experience' => $experience,
+            'welfare' => $welfare,
+            'experience_reason_code' => $experienceReasonCode,
+            'experience_reason' => $experienceReasonCode === '' ? '' : trans($experienceReasonCode, $experienceReasonParams, 'message'),
+            'welfare_reason_code' => $welfareReasonCode,
+            'welfare_reason' => $welfareReasonCode === '' ? '' : trans($welfareReasonCode, $welfareReasonParams, 'message'),
         ];
     }
 
