@@ -1274,7 +1274,8 @@ class TicketController
      *   钱包余额+机台分数 ≤ open_score_limit（scanOpenScore 福利/体验券分支同口径）
      *
      * 返回 result（领取+使用同时满足才为 true）、claimable_count（今日可领取次数）、
-     * claimed_count（今日已领取次数，体验券+福利券合计）。
+     * claimed_count（今日已领取次数，体验券+福利券合计），
+     * 以及 today_bet_amount / yesterday_bet_amount（今日/昨日打码量，08:00 分界，与 getVoucherInfo 同口径）。
      *
      * @param Request $request
      * @return Response
@@ -1287,13 +1288,31 @@ class TicketController
         $claimableCount = 0;
         $claimedCount = 0;
 
+        ['todayStart' => $todayStart, 'todayEnd' => $todayEnd, 'yesterdayStart' => $yesterdayStart, 'yesterdayEnd' => $yesterdayEnd, 'isAfter8am' => $isAfter8am] = $this->get8amTimeRanges();
+
+        // ---- 今日/昨日打码量（08:00 分界，与 getVoucherInfo 同口径） ----
+        $todayStatDate = $isAfter8am ? date('Y-m-d') : date('Y-m-d', strtotime('-1 day'));
+        $yesterdayStatDate = $isAfter8am ? date('Y-m-d', strtotime('-1 day')) : date('Y-m-d', strtotime('-2 days'));
+
+        $todayBetAmount = 0.0;
+        $yesterdayBetAmount = 0.0;
+        try {
+            $todayBetAmount = $this->getPlayerBetAmount($player->id, $todayStart, $todayEnd, $todayStatDate);
+            $yesterdayBetAmount = $this->getPlayerBetAmount($player->id, $yesterdayStart, $yesterdayEnd, $yesterdayStatDate);
+        } catch (Throwable $e) {
+            // 打码量仅用于展示，查询失败不影响资格判定
+            Log::error('voucherClaimCheck: 打码量查询失败', [
+                'player_id' => $player->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
         try {
             // ---- 领取资格 + 可领取次数（体验券+福利券） ----
             $counts = VoucherService::getClaimableCounts($player);
             $claimableCount = (int)($counts['experience'] ?? 0) + (int)($counts['welfare'] ?? 0);
 
             // ---- 今日已领取次数（08:00 分界，与领取规则同口径） ----
-            ['todayStart' => $todayStart, 'todayEnd' => $todayEnd] = $this->get8amTimeRanges();
             $claimedCount = TicketRecord::query()
                 ->where('player_id', $player->id)
                 ->whereIn('ticket_type', [TicketRecord::TYPE_EXPERIENCE, TicketRecord::TYPE_WELFARE])
@@ -1316,6 +1335,8 @@ class TicketController
             'result' => $result,
             'claimable_count' => $claimableCount,
             'claimed_count' => $claimedCount,
+            'today_bet_amount' => $todayBetAmount,
+            'yesterday_bet_amount' => $yesterdayBetAmount,
         ]);
     }
 
