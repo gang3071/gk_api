@@ -1323,7 +1323,7 @@ class TicketController
         try {
             // ---- 领取资格 + 可领取次数（体验券+福利券） ----
             $detail = VoucherService::getClaimableDetail($player);
-            $claimableCount = (int)($detail['experience'] ?? 0) + (int)($detail['welfare'] ?? 0);
+            $claimableCount = (int)($detail['experience'] ?? 0);
             $experienceReasonCode = (string)($detail['experience_reason_code'] ?? '');
             $experienceReason = (string)($detail['experience_reason'] ?? '');
             $welfareReasonCode = (string)($detail['welfare_reason_code'] ?? '');
