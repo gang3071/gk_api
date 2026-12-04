@@ -110,6 +110,7 @@ return [
         'HS',          // Hacksaw
         'GAS',         // GameArt
         'QT',          // QT
+        'GK',          // GK
     ],
 
     /**

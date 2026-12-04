@@ -42,6 +42,7 @@ class GameServiceFactory
     const TYPE_TNINE_SLOT = 'TNINE_SLOT'; // T9电子
     const TYPE_KT = 'KT'; // T9
     const TYPE_AS = 'AS'; // AS电子
+    const TYPE_GK = 'GK'; // GK
 
     /** @var Player $player */
     public $player;
@@ -104,6 +105,8 @@ class GameServiceFactory
                 return new KTServiceInterface($player);
             case self::TYPE_AS:
                 return new ASServiceInterface($player);
+            case self::TYPE_GK:
+                return new GKServiceInterface($player);
             default:
                 throw new Exception("未知的游戏服务类型: $type");
         }
