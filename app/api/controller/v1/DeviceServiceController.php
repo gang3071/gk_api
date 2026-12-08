@@ -75,7 +75,7 @@ class DeviceServiceController
 
             if (!$lock->acquire()) {
                 // 获取锁失败 = 5 秒内已经请求过
-                return jsonFailResponse(trans('service_call_waiting', [], 'message'), [
+                return jsonSuccessResponse(trans('service_call_waiting', [], 'message'), [
                     'retry_after' => $lockTtl
                 ]);
             }
