@@ -1732,8 +1732,20 @@ LUA;
             'pts'  => $points,
         ]);
 
-        $fromNew = self::getPlayerPoints($fromPlayerId)['available_points'];
-        $toNew   = self::getPlayerPoints($toPlayerId)['available_points'];
+        $fromPoints = self::getPlayerPoints($fromPlayerId);
+        $toPoints   = self::getPlayerPoints($toPlayerId);
+        $fromNew = $fromPoints['available_points'];
+        $toNew   = $toPoints['available_points'];
+
+        // 推送积分弹窗（仅接收方需要收到推送）
+        self::pushPointsPopup(
+            $toPlayerId,
+            'transfer_in',
+            $points,
+            $toNew,
+            (float)($toPoints['total_points'] ?? 0),
+            "{$fromPlayerName}({$fromPlayerAccount}) 转赠 {$points}积分"
+        );
 
         return [
             'from_record_id' => $fromRecord->id,
@@ -1741,6 +1753,50 @@ LUA;
             'from_available' => $fromNew,
             'to_available'   => $toNew,
         ];
+    }
+
+    /**
+     * 推送积分弹窗（WebSocket）
+     *
+     * 推送到玩家私有频道 player-{id}，客户端收到后弹出积分弹窗。
+     * 消息结构（与 gk_admin 下珠赠送推送一致）：
+     * - msg_type=player_points
+     * - source=变动来源（transfer_in/steel_ball_gift 等）
+     * - points=本次变动数
+     * - available_points=变动后可用积分
+     * - total_points=变动后总积分
+     * - remark=弹窗文案
+     *
+     * 推送失败不影响业务，仅记录日志。
+     *
+     * @param int $playerId
+     * @param string $source
+     * @param float $points
+     * @param float $availablePoints
+     * @param float $totalPoints
+     * @param string $remark
+     * @return void
+     */
+    private static function pushPointsPopup(int $playerId, string $source, float $points, float $availablePoints, float $totalPoints, string $remark): void
+    {
+        try {
+            \sendSocketMessage('player-' . $playerId, [
+                'msg_type'         => 'player_points',
+                'player_id'        => $playerId,
+                'source'           => $source,
+                'points'           => $points,
+                'available_points' => $availablePoints,
+                'total_points'     => $totalPoints,
+                'remark'           => $remark,
+                'timestamp'        => time(),
+            ]);
+        } catch (\Throwable $e) {
+            self::log()->warning('[积分弹窗] ws推送失败', [
+                'player_id' => $playerId,
+                'source'    => $source,
+                'error'     => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
