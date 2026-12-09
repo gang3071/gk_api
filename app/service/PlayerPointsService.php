@@ -1744,7 +1744,7 @@ LUA;
             $points,
             $toNew,
             (float)($toPoints['total_points'] ?? 0),
-            "{$fromPlayerName}({$fromPlayerAccount}) 转赠 {$points}积分"
+            "獲得转赠积分"
         );
 
         return [
