@@ -43,7 +43,7 @@ class GameServiceFactory
     const TYPE_KT = 'KT'; // T9
     const TYPE_AS = 'AS'; // AS电子
     const TYPE_GK = 'GK'; // GK
-
+    const TYPE_GW = 'GW'; // GW
     /** @var Player $player */
     public $player;
     /** @var GamePlatform $platform */
@@ -107,6 +107,8 @@ class GameServiceFactory
                 return new ASServiceInterface($player);
             case self::TYPE_GK:
                 return new GKServiceInterface($player);
+            case self::TYPE_GW:
+                return new GWServiceInterface($player);
             default:
                 throw new Exception("未知的游戏服务类型: $type");
         }

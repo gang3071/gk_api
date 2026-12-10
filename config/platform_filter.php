@@ -111,6 +111,7 @@ return [
         'GAS',         // GameArt
         'QT',          // QT
         'GK',          // GK
+        'GW',          // GW
     ],
 
     /**
