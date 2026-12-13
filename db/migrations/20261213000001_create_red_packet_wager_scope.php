@@ -12,6 +12,11 @@ use Phinx\Migration\AbstractMigration;
  *   - game_platform：電子遊戲按平台篩選，可細化到指定遊戲
  *
  * 若活動無任何 scope 記錄，視為「全部打碼來源均計算」。
+ *
+ * 性能說明：
+ * - 此表讀取頻率極高（每筆打碼觸發），必須搭配 Redis 快取
+ *   Key: gk_work:red_packet_scope:{activity_id}，TTL 300s
+ * - game_ids 使用 JSON 型別確保格式合法，PHP 層讀取後快取，不在 DB 層做 JSON 查詢
  */
 final class CreateRedPacketWagerScope extends AbstractMigration
 {
@@ -30,21 +35,21 @@ final class CreateRedPacketWagerScope extends AbstractMigration
                 'null'    => false,
                 'comment' => '關聯 red_packet_activity.id',
             ])
-            ->addColumn('scope_type', 'string', [
-                'limit'   => 20,
+            ->addColumn('scope_type', 'enum', [
+                'values'  => ['machine_category', 'game_platform'],
                 'null'    => false,
                 'comment' => 'machine_category=實體機台類別 | game_platform=電子遊戲平台',
             ])
             ->addColumn('ref_id', 'integer', [
                 'null'    => false,
-                'comment' => 'scope_type=machine_category 時為 machine_category.id；scope_type=game_platform 時為 platform.id',
+                'comment' => 'machine_category 時為 machine_category.id；game_platform 時為 platform.id',
             ])
-            ->addColumn('game_ids', 'text', [
+            ->addColumn('game_ids', 'json', [
                 'null'    => true,
-                'comment' => 'JSON 陣列，scope_type=game_platform 時指定哪些遊戲參與（null 或空陣列=該平台全部遊戲）',
+                'comment' => 'game_platform 時指定哪些遊戲參與（null 或空陣列=該平台全部遊戲）',
             ])
             ->addTimestamps()
-            ->addIndex(['activity_id', 'scope_type'], ['name' => 'idx_rpws_activity_type'])
+            // 唯一索引：防止同一活動內重複設定同一來源
             ->addIndex(['activity_id', 'scope_type', 'ref_id'], ['name' => 'idx_rpws_unique', 'unique' => true])
             ->create();
         }

@@ -11,6 +11,13 @@ use Phinx\Migration\AbstractMigration;
  * red_packet_prize_config   — 獎品配置模板（生成前設定）
  * red_packet_slot           — 紅包格子（生成後固定，1 活動 N 筆）
  * red_packet_chance         — 玩家選包機會記錄
+ *
+ * 性能設計說明：
+ * - red_packet_activity 用複合索引 (department_id, status) 覆蓋最高頻查詢
+ * - red_packet_slot 用 ENUM 節省空間，增加覆蓋索引 (activity_id, status, slot_index)
+ * - red_packet_chance 用 is_used 欄位取代 IS NULL 判斷，複合索引更高效
+ * - red_packet_activity.claimed_count 避免頻繁 COUNT(*) 聚合
+ * - 高頻打碼觸發場景必須搭配 Redis 快取活躍活動列表（TTL 60s）
  */
 final class CreateRedPacketTables extends AbstractMigration
 {
@@ -48,6 +55,11 @@ final class CreateRedPacketTables extends AbstractMigration
                 'default' => 1000,
                 'comment' => '紅包格子總數',
             ])
+            ->addColumn('claimed_count', 'integer', [
+                'null'    => false,
+                'default' => 0,
+                'comment' => '已領取格子數（領取時 +1，避免頻繁 COUNT(*) 聚合）',
+            ])
             ->addColumn('start_at', 'datetime', [
                 'null'    => true,
                 'comment' => '活動開始時間（null=立即生效）',
@@ -56,8 +68,8 @@ final class CreateRedPacketTables extends AbstractMigration
                 'null'    => true,
                 'comment' => '活動結束時間（null=長期有效）',
             ])
-            ->addColumn('status', 'string', [
-                'limit'   => 16,
+            ->addColumn('status', 'enum', [
+                'values'  => ['draft', 'active', 'ended'],
                 'null'    => false,
                 'default' => 'draft',
                 'comment' => 'draft=草稿 active=進行中 ended=已結束',
@@ -67,8 +79,9 @@ final class CreateRedPacketTables extends AbstractMigration
                 'comment' => '紅包生成時間（null=尚未生成）',
             ])
             ->addTimestamps()
-            ->addIndex(['department_id'], ['name' => 'idx_rpa_dept'])
-            ->addIndex(['status'], ['name' => 'idx_rpa_status'])
+            // 複合索引：覆蓋「查詢此渠道活躍中活動」的最高頻查詢
+            // WHERE department_id=X AND status='active'
+            ->addIndex(['department_id', 'status'], ['name' => 'idx_rpa_dept_status'])
             ->create();
         }
 
@@ -80,14 +93,14 @@ final class CreateRedPacketTables extends AbstractMigration
                 'engine'      => 'InnoDB',
                 'encoding'    => 'utf8mb4',
                 'collation'   => 'utf8mb4_unicode_ci',
-                'comment'     => '紅包獎品配置模板（生成前設定）',
+                'comment'     => '紅包獎品配置模板（生成前設定，生成後不可修改）',
             ])
             ->addColumn('activity_id', 'integer', [
                 'null'    => false,
                 'comment' => '關聯 red_packet_activity.id',
             ])
-            ->addColumn('prize_type', 'string', [
-                'limit'   => 20,
+            ->addColumn('prize_type', 'enum', [
+                'values'  => ['balance', 'points', 'lottery_ticket', 'physical', 'empty'],
                 'null'    => false,
                 'comment' => 'balance=遊戲餘額 points=積分 lottery_ticket=摸獎券 physical=實體獎品 empty=空紅包',
             ])
@@ -149,10 +162,10 @@ final class CreateRedPacketTables extends AbstractMigration
                 'null'    => false,
                 'comment' => '格子序號 1~N（後台隨機打散分配）',
             ])
-            ->addColumn('prize_type', 'string', [
-                'limit'   => 20,
+            ->addColumn('prize_type', 'enum', [
+                'values'  => ['balance', 'points', 'lottery_ticket', 'physical', 'empty'],
                 'null'    => false,
-                'comment' => 'balance / points / lottery_ticket / physical / empty',
+                'comment' => '獎品類型快照',
             ])
             ->addColumn('prize_value', 'decimal', [
                 'precision' => 12,
@@ -173,8 +186,8 @@ final class CreateRedPacketTables extends AbstractMigration
                 'default' => '',
                 'comment' => '獎品圖片快照（physical）',
             ])
-            ->addColumn('status', 'string', [
-                'limit'   => 16,
+            ->addColumn('status', 'enum', [
+                'values'  => ['available', 'claimed'],
                 'null'    => false,
                 'default' => 'available',
                 'comment' => 'available=可選 claimed=已領取',
@@ -197,9 +210,13 @@ final class CreateRedPacketTables extends AbstractMigration
                 'comment' => '實體獎品處理時間',
             ])
             ->addTimestamps()
+            // 唯一索引：防止同一活動內 slot_index 重複
             ->addIndex(['activity_id', 'slot_index'], ['name' => 'idx_rps_activity_slot', 'unique' => true])
-            ->addIndex(['activity_id', 'status'], ['name' => 'idx_rps_activity_status'])
-            ->addIndex(['claimed_player_id'], ['name' => 'idx_rps_player'])
+            // 覆蓋索引：查詢紅包牆狀態時 SELECT slot_index, status WHERE activity_id=X
+            // status 在前：方便統計未領/已領；slot_index 在後：覆蓋 SELECT 所需欄位
+            ->addIndex(['activity_id', 'status', 'slot_index'], ['name' => 'idx_rps_wall_cover'])
+            // 物品獎品後台管理：查詢待處理物品
+            ->addIndex(['activity_id', 'prize_type', 'physical_delivered'], ['name' => 'idx_rps_physical'])
             ->create();
         }
 
@@ -221,23 +238,30 @@ final class CreateRedPacketTables extends AbstractMigration
                 'null'    => false,
                 'comment' => '玩家 ID',
             ])
-            ->addColumn('source', 'string', [
-                'limit'   => 20,
+            ->addColumn('source', 'enum', [
+                'values'  => ['wager', 'manual'],
                 'null'    => false,
                 'default' => 'wager',
                 'comment' => 'wager=打碼觸發 manual=後台手動補發',
             ])
+            ->addColumn('is_used', 'integer', [
+                'limit'   => \Phinx\Db\Adapter\MysqlAdapter::INT_TINY,
+                'null'    => false,
+                'default' => 0,
+                'comment' => '0=未使用 1=已使用（取代 IS NULL 判斷，索引效率更高）',
+            ])
             ->addColumn('used_slot_id', 'integer', [
                 'null'    => true,
-                'comment' => '已使用時關聯 red_packet_slot.id（null=未使用）',
+                'comment' => '已使用時關聯 red_packet_slot.id',
             ])
             ->addColumn('used_at', 'datetime', [
                 'null'    => true,
                 'comment' => '使用時間',
             ])
             ->addTimestamps()
-            ->addIndex(['activity_id', 'player_id'], ['name' => 'idx_rpc_activity_player'])
-            ->addIndex(['player_id', 'used_slot_id'], ['name' => 'idx_rpc_player_used'])
+            // 核心複合索引：覆蓋「查詢玩家未使用機會」的 SELECT FOR UPDATE
+            // WHERE activity_id=X AND player_id=Y AND is_used=0 LIMIT 1 FOR UPDATE
+            ->addIndex(['activity_id', 'player_id', 'is_used'], ['name' => 'idx_rpc_activity_player_used'])
             ->create();
         }
     }
