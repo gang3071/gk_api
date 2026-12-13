@@ -58,7 +58,12 @@ final class CreateRedPacketTables extends AbstractMigration
             ->addColumn('claimed_count', 'integer', [
                 'null'    => false,
                 'default' => 0,
-                'comment' => '已領取格子數（領取時 +1，避免頻繁 COUNT(*) 聚合）',
+                'comment' => '已領取格子數（領取時原子 +1，避免頻繁 COUNT(*) 聚合）',
+            ])
+            ->addColumn('chance_issued_count', 'integer', [
+                'null'    => false,
+                'default' => 0,
+                'comment' => '已發放機會總數（打碼觸發時 +1，與 Redis 計數器雙重保護）',
             ])
             ->addColumn('start_at', 'datetime', [
                 'null'    => true,
