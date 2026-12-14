@@ -14,10 +14,11 @@ final class AddVendorReportMenus extends AbstractMigration
 
         if (empty($exist)) {
             $parentMenu = $this->query("SELECT id FROM `admin_menus` WHERE `name` = 'report_center' AND `type` = 1 ORDER BY id DESC LIMIT 1")->fetch();
+            $pid = !empty($parentMenu['id']) ? (int)$parentMenu['id'] : 0;
 
             $this->execute("
                 INSERT INTO `admin_menus` (`name`, `icon`, `url`, `plugin`, `pid`, `sort`, `type`, `status`, `open`, `created_at`, `updated_at`)
-                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-AdminGameVendorReportController/index', '', {$parentMenu['id']}, 100, 1, 1, 0, NOW(), NOW())
+                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-AdminGameVendorReportController/index', '', {$pid}, 100, 1, 1, 0, NOW(), NOW())
             ");
         }
 
@@ -26,10 +27,11 @@ final class AddVendorReportMenus extends AbstractMigration
 
         if (empty($exist)) {
             $parentMenu = $this->query("SELECT id FROM `admin_menus` WHERE `name` = 'computer_game' AND `type` = 2 ORDER BY id DESC LIMIT 1")->fetch();
+            $pid = !empty($parentMenu['id']) ? (int)$parentMenu['id'] : 0;
 
             $this->execute("
                 INSERT INTO `admin_menus` (`name`, `icon`, `url`, `plugin`, `pid`, `sort`, `type`, `status`, `open`, `created_at`, `updated_at`)
-                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-ChannelGameVendorReportController/index', '', {$parentMenu['id']}, 100, 2, 1, 0, NOW(), NOW())
+                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-ChannelGameVendorReportController/index', '', {$pid}, 100, 2, 1, 0, NOW(), NOW())
             ");
         }
 
@@ -38,10 +40,11 @@ final class AddVendorReportMenus extends AbstractMigration
 
         if (empty($exist)) {
             $parentMenu = $this->query("SELECT id FROM `admin_menus` WHERE `name` = 'report_center' AND `type` = 3 ORDER BY id DESC LIMIT 1")->fetch();
+            $pid = !empty($parentMenu['id']) ? (int)$parentMenu['id'] : 0;
 
             $this->execute("
                 INSERT INTO `admin_menus` (`name`, `icon`, `url`, `plugin`, `pid`, `sort`, `type`, `status`, `open`, `created_at`, `updated_at`)
-                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-AdminGameVendorReportController/index', '', {$parentMenu['id']}, 100, 3, 1, 0, NOW(), NOW())
+                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-AdminGameVendorReportController/index', '', {$pid}, 100, 3, 1, 0, NOW(), NOW())
             ");
         }
 
@@ -50,10 +53,11 @@ final class AddVendorReportMenus extends AbstractMigration
 
         if (empty($exist)) {
             $parentMenu = $this->query("SELECT id FROM `admin_menus` WHERE `name` = 'report_center' AND `type` = 4 ORDER BY id DESC LIMIT 1")->fetch();
+            $pid = !empty($parentMenu['id']) ? (int)$parentMenu['id'] : 0;
 
             $this->execute("
                 INSERT INTO `admin_menus` (`name`, `icon`, `url`, `plugin`, `pid`, `sort`, `type`, `status`, `open`, `created_at`, `updated_at`)
-                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-StoreGameVendorReportController/index', '', {$parentMenu['id']}, 100, 4, 1, 0, NOW(), NOW())
+                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-StoreGameVendorReportController/index', '', {$pid}, 100, 4, 1, 0, NOW(), NOW())
             ");
         }
     }
