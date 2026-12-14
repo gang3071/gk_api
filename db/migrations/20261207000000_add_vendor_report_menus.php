@@ -44,7 +44,7 @@ final class AddVendorReportMenus extends AbstractMigration
 
             $this->execute("
                 INSERT INTO `admin_menus` (`name`, `icon`, `url`, `plugin`, `pid`, `sort`, `type`, `status`, `open`, `created_at`, `updated_at`)
-                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-AdminGameVendorReportController/index', '', {$pid}, 100, 3, 1, 0, NOW(), NOW())
+                VALUES ('game_vendor_report', 'far fa-circle', 'ex-admin/addons-webman-controller-AgentGameVendorReportController/index', '', {$pid}, 100, 3, 1, 0, NOW(), NOW())
             ");
         }
 
