@@ -324,6 +324,7 @@ return [
         'modified_amount_deduct' => 'Administrator deducts points',
         'withdrawal_back' => 'Return if withdrawal fails',
         'activity_bonus' => 'activity bonus',
+        'red_packet_reward' => 'Red Packet Wall Reward',
         'register_present' => 'Register for free',
         'profit' => 'Promoters share profits',
         'lottery' => 'Lottery payout',
