@@ -35,12 +35,6 @@ class GamePlatformController
 
     /** 排除  */
     protected $noNeedSign = ['walletTransferIN', 'enterGame'];
-
-    /** 特殊店家ID：该店家的玩家游戏平台/游戏列表仅显示指定平台 */
-    protected const SPECIAL_STORE_ID = 253;
-
-    /** 特殊店家可见的游戏平台ID */
-    protected const SPECIAL_STORE_PLATFORM_ID = 65;
     
     #[RateLimiter(limit: 5)]
     /**
@@ -105,9 +99,6 @@ class GamePlatformController
         // 显示渠道的所有游戏平台，但排除被禁用的平台
         // 注意：玩家首次访问时可能没有PlayerGamePlatform记录，这是正常的
         $allowedPlatformIds = array_diff($channelPlatformIds, $disabledPlatformIds);
-
-        // 特殊处理：店家ID=253的玩家仅显示平台65及其游戏（与渠道配置取交集）
-        $allowedPlatformIds = $this->applySpecialStorePlatformFilter($player, $allowedPlatformIds);
 
         if (empty($allowedPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -310,9 +301,6 @@ class GamePlatformController
 
         // 显示渠道的所有游戏平台，但排除被禁用的平台
         $allowedPlatformIds = array_diff($channelPlatformIds, $disabledPlatformIds);
-
-        // 特殊处理：店家ID=253的玩家仅显示平台65及其游戏（与渠道配置取交集）
-        $allowedPlatformIds = $this->applySpecialStorePlatformFilter($player, $allowedPlatformIds);
 
         if (empty($allowedPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -1421,28 +1409,5 @@ class GamePlatformController
         }
 
         return jsonSuccessResponse('success', ['list' => $gameData]);
-    }
-
-    /**
-     * 特殊店家可见平台过滤
-     *
-     * 店家ID=253（SPECIAL_STORE_ID）的玩家，游戏平台/游戏列表仅显示
-     * 平台65（SPECIAL_STORE_PLATFORM_ID）及其游戏。
-     * 与原有渠道配置、玩家平台禁用状态取交集：
-     * - 渠道已开启平台65：只返回65（及其游戏），其余平台隐藏
-     * - 渠道未开启平台65：返回空
-     * - 玩家平台账号被禁用（PlayerGamePlatform status=0）：仍然隐藏
-     *
-     * @param \app\model\Player $player
-     * @param array $allowedPlatformIds 已经过渠道配置和禁用过滤的平台ID列表
-     * @return array
-     */
-    protected function applySpecialStorePlatformFilter($player, array $allowedPlatformIds): array
-    {
-        if ((int)($player->store_admin_id ?? 0) !== self::SPECIAL_STORE_ID) {
-            return $allowedPlatformIds;
-        }
-
-        return array_values(array_intersect($allowedPlatformIds, [self::SPECIAL_STORE_PLATFORM_ID]));
     }
 }
