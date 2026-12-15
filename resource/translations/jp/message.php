@@ -323,6 +323,7 @@ return [
         'modified_amount_deduct' => '管理者がポイントを差し引く',
         'withdrawal_back' => '出金に失敗した場合は戻る',
         'activity_bonus' => 'アクティビティボーナス',
+        'lottery_ticket_reward' => 'くじ券中賞',
         'red_packet_reward' => '紅包ウォール報酬',
         'register_present' => '無料で登録',
         'profit' => 'プロモーターは利益を分配する',

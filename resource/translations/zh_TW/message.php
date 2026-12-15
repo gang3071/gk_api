@@ -324,6 +324,7 @@ return [
         'modified_amount_deduct' => '管理員扣點',
         'withdrawal_back' => '提現失敗返還',
         'activity_bonus' => '活動獎金',
+        'lottery_ticket_reward' => '摸獎券中獎',
         'red_packet_reward' => '紅包牆獎勵',
         'register_present' => '註冊贈送',
         'profit' => '推廣員分潤',

@@ -324,6 +324,7 @@ return [
         'modified_amount_deduct' => '管理员扣点',
         'withdrawal_back' => '提现失败返还',
         'activity_bonus' => '活动奖金',
+        'lottery_ticket_reward' => '摸奖券中奖',
         'red_packet_reward' => '红包墙奖励',
         'register_present' => '注册赠送',
         'profit' => '推广员分润',

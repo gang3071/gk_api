@@ -1706,6 +1706,14 @@ class PlayerController
                     $item['source'] = trans('source.system', [], 'message');
                     $item['target'] = trans('target.activity_bonus', [], 'message');
                     break;
+                case PlayerDeliveryRecord::TYPE_LOTTERY_TICKET_REWARD:
+                    $item['source'] = trans('source.system', [], 'message');
+                    $item['target'] = trans('target.lottery_ticket_reward', [], 'message');
+                    break;
+                case PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD:
+                    $item['source'] = trans('source.system', [], 'message');
+                    $item['target'] = trans('target.red_packet_reward', [], 'message');
+                    break;
                 case PlayerDeliveryRecord::TYPE_REGISTER_PRESENT:
                     $item['source'] = trans('source.system', [], 'message');
                     $item['target'] = trans('target.register_present', [], 'message');
