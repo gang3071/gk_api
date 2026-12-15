@@ -366,6 +366,8 @@ class RedPacketController
 
     /**
      * 發放摸獎券
+     * 與 gk_admin LotteryTicketIssueService 共用同一 Redis 計數器 lottery_activity:{id}:ticket_sequence
+     * 避免兩個系統各自發號造成 (activity_id, ticket_no) unique index 衝突
      */
     private function issueLotteryTickets(Player $player, RedPacketActivity $activity, RedPacketSlot $slot): array
     {
@@ -377,63 +379,69 @@ class RedPacketController
 
         $now = now()->toDateTimeString();
 
-        // 嘗試取得有效摸獎券活動並鎖定（使用循序券號系統）
+        // 找有效的摸獎券活動（STATUS_ONGOING = 1，與 gk_admin 一致）
         $lotteryActivity = LotteryTicketActivity::where('department_id', $player->department_id)
-            ->whereIn('status', [
-                LotteryTicketActivity::STATUS_NOT_STARTED,
-                LotteryTicketActivity::STATUS_ONGOING,
-                LotteryTicketActivity::STATUS_PENDING_DRAW,
-                LotteryTicketActivity::STATUS_DRAWING,
-            ])
+            ->where('status', LotteryTicketActivity::STATUS_ONGOING)
             ->orderBy('id', 'desc')
-            ->lockForUpdate()
-            ->first(['id', 'current_ticket_no', 'max_ticket_no']);
+            ->first(['id']);
 
-        if ($lotteryActivity) {
-            $startNo  = intval($lotteryActivity->current_ticket_no);
-            $maxNo    = intval($lotteryActivity->max_ticket_no ?? 1000000);
-            $issueCount = min($totalCount, $maxNo - $startNo);
-
-            if ($issueCount > 0) {
-                $rows = [];
-                for ($i = 0; $i < $issueCount; $i++) {
-                    $rows[] = [
-                        'player_id'     => $player->id,
-                        'department_id' => $player->department_id,
-                        'activity_id'   => $lotteryActivity->id,
-                        'ticket_no'     => str_pad($startNo + $i, 6, '0', STR_PAD_LEFT),
-                        'status'        => LotteryTicket::STATUS_UNUSED,
-                        'source'        => LotteryTicket::SOURCE_ACTIVITY,
-                        'expired_at'    => $expiredAt,
-                        'created_at'    => $now,
-                        'updated_at'    => $now,
-                    ];
-                }
-                Db::table('lottery_ticket')->insert($rows);
-                LotteryTicketActivity::where('id', $lotteryActivity->id)
-                    ->increment('current_ticket_no', $issueCount);
-
-                return ['tickets_issued' => $issueCount];
-            }
+        if (!$lotteryActivity) {
+            // 無進行中的摸獎券活動，不發放
+            return ['tickets_issued' => 0];
         }
 
-        // 無活躍摸獎券活動或活動券號已滿：發放 activity_id=0 的預留票
-        // 使用 random_int()（cryptographically secure）避免 rand() 的可預測性
+        $activityId = $lotteryActivity->id;
+
+        // 使用與 gk_admin 相同的 Redis 計數器，原子分配序號範圍
+        $redisKey   = "lottery_activity:{$activityId}:ticket_sequence";
+        $redis      = \support\Redis::connection()->client();
+
+        $baseSeq  = intval($redis->incrby($redisKey, $totalCount));
+        $startSeq = $baseSeq - $totalCount + 1;
+
+        // 超過上限 999999：回退計數，不發放
+        if ($baseSeq > 999999) {
+            $redis->decrby($redisKey, $totalCount);
+            Log::warning('[RedPacket] 摸獎券活動序號已用盡', [
+                'activity_id' => $activityId,
+                'player_id'   => $player->id,
+            ]);
+            return ['tickets_issued' => 0];
+        }
+
         $rows = [];
         for ($i = 0; $i < $totalCount; $i++) {
             $rows[] = [
                 'player_id'     => $player->id,
                 'department_id' => $player->department_id,
-                'activity_id'   => 0,
-                'ticket_no'     => str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT),
+                'activity_id'   => $activityId,
+                'ticket_no'     => str_pad($startSeq + $i, 6, '0', STR_PAD_LEFT),
                 'status'        => LotteryTicket::STATUS_UNUSED,
-                'source'        => LotteryTicket::SOURCE_ACTIVITY,
+                'source'        => LotteryTicket::SOURCE_RED_PACKET,
                 'expired_at'    => $expiredAt,
                 'created_at'    => $now,
                 'updated_at'    => $now,
             ];
         }
-        Db::table('lottery_ticket')->insert($rows);
+
+        try {
+            Db::table('lottery_ticket')->insert($rows);
+        } catch (\Throwable $e) {
+            // 插入衝突（Redis 計數器落後於 DB）：從 DB 最大值修復 Redis，不回退
+            if (str_contains($e->getMessage(), '1062') || str_contains($e->getMessage(), 'Duplicate entry')) {
+                $maxNo = Db::table('lottery_ticket')
+                    ->where('activity_id', $activityId)
+                    ->max(Db::raw('CAST(ticket_no AS UNSIGNED)'));
+                if ($maxNo) {
+                    $redis->set($redisKey, intval($maxNo));
+                }
+                Log::warning('[RedPacket] 摸獎券序號衝突，Redis 已從 DB 最大值修復', [
+                    'activity_id' => $activityId,
+                    'db_max'      => $maxNo,
+                ]);
+            }
+            throw $e;
+        }
 
         return ['tickets_issued' => $totalCount];
     }
