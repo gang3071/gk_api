@@ -44,6 +44,9 @@ class RedPacketController
         $activity = RedPacketActivity::where('id', $activityId)
             ->where('department_id', $player->department_id)
             ->where('status', RedPacketActivity::STATUS_ACTIVE)
+            ->where(function ($q) {
+                $q->whereNull('end_at')->orWhere('end_at', '>=', now());
+            })
             ->first();
 
         if (!$activity) {
@@ -158,6 +161,9 @@ class RedPacketController
                 $activity = RedPacketActivity::where('id', $activityId)
                     ->where('department_id', $player->department_id)
                     ->where('status', RedPacketActivity::STATUS_ACTIVE)
+                    ->where(function ($q) {
+                        $q->whereNull('end_at')->orWhere('end_at', '>=', now());
+                    })
                     ->first();
 
                 if (!$activity) {
@@ -336,9 +342,15 @@ class RedPacketController
      */
     private function issueLotteryTickets(Player $player, RedPacketActivity $activity, RedPacketSlot $slot): array
     {
-        $count = max(1, intval($slot->prize_value));
+        $totalCount = max(1, intval($slot->prize_value));
 
-        // 嘗試找當前有效的摸獎券活動
+        $expiredAt = $activity->end_at
+            ? date('Y-m-d H:i:s', min(strtotime($activity->end_at), strtotime('+30 days')))
+            : date('Y-m-d H:i:s', strtotime('+30 days'));
+
+        $now = now()->toDateTimeString();
+
+        // 嘗試取得有效摸獎券活動並鎖定（使用循序券號系統）
         $lotteryActivity = LotteryTicketActivity::where('department_id', $player->department_id)
             ->whereIn('status', [
                 LotteryTicketActivity::STATUS_NOT_STARTED,
@@ -347,32 +359,55 @@ class RedPacketController
                 LotteryTicketActivity::STATUS_DRAWING,
             ])
             ->orderBy('id', 'desc')
-            ->first(['id', 'status']);
+            ->lockForUpdate()
+            ->first(['id', 'current_ticket_no', 'max_ticket_no']);
 
-        $lotteryActivityId = $lotteryActivity ? $lotteryActivity->id : 0;
-        $expiredAt = $activity->end_at
-            ? date('Y-m-d H:i:s', min(strtotime($activity->end_at), strtotime('+30 days')))
-            : date('Y-m-d H:i:s', strtotime('+30 days'));
+        if ($lotteryActivity) {
+            $startNo  = intval($lotteryActivity->current_ticket_no);
+            $maxNo    = intval($lotteryActivity->max_ticket_no ?? 1000000);
+            $issueCount = min($totalCount, $maxNo - $startNo);
 
-        $issuedAt = now()->toDateTimeString();
+            if ($issueCount > 0) {
+                $rows = [];
+                for ($i = 0; $i < $issueCount; $i++) {
+                    $rows[] = [
+                        'player_id'     => $player->id,
+                        'department_id' => $player->department_id,
+                        'activity_id'   => $lotteryActivity->id,
+                        'ticket_no'     => str_pad($startNo + $i, 6, '0', STR_PAD_LEFT),
+                        'status'        => LotteryTicket::STATUS_UNUSED,
+                        'source'        => LotteryTicket::SOURCE_ACTIVITY,
+                        'expired_at'    => $expiredAt,
+                        'created_at'    => $now,
+                        'updated_at'    => $now,
+                    ];
+                }
+                Db::table('lottery_ticket')->insert($rows);
+                LotteryTicketActivity::where('id', $lotteryActivity->id)
+                    ->increment('current_ticket_no', $issueCount);
+
+                return ['tickets_issued' => $issueCount];
+            }
+        }
+
+        // 無活躍摸獎券活動或活動券號已滿：發放 activity_id=0 的預留票
+        // 使用 random_int()（cryptographically secure）避免 rand() 的可預測性
         $rows = [];
-        for ($i = 0; $i < $count; $i++) {
+        for ($i = 0; $i < $totalCount; $i++) {
             $rows[] = [
                 'player_id'     => $player->id,
                 'department_id' => $player->department_id,
-                'activity_id'   => $lotteryActivityId,
-                'ticket_no'     => str_pad(rand(0, 999999), 6, '0', STR_PAD_LEFT),
+                'activity_id'   => 0,
+                'ticket_no'     => str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT),
                 'status'        => LotteryTicket::STATUS_UNUSED,
                 'source'        => LotteryTicket::SOURCE_ACTIVITY,
-                'issued_at'     => $issuedAt,
                 'expired_at'    => $expiredAt,
-                'created_at'    => $issuedAt,
-                'updated_at'    => $issuedAt,
+                'created_at'    => $now,
+                'updated_at'    => $now,
             ];
         }
-
         Db::table('lottery_ticket')->insert($rows);
 
-        return ['tickets_issued' => $count];
+        return ['tickets_issued' => $totalCount];
     }
 }
