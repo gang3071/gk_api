@@ -438,6 +438,7 @@ return [
     'gb_payment_withdraw_closed' => '渠道已关闭购宝提现',
     'reverse_water' => '电子游戏返水',
     'lottery_ticket_reward' => '摸奖券中奖',
+    'red_packet_reward' => '红包墙奖励',
     'vip_upgrade_bonus' => 'VIP升级礼金',
     'vip_birthday_bonus' => 'VIP生日礼金',
     'reverse_water_pool' => '能量池领取',

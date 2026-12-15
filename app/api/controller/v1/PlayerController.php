@@ -4704,6 +4704,7 @@ class PlayerController
             ->where('player_id', $player->id)
             ->whereIn('type', [
                 PlayerDeliveryRecord::TYPE_LOTTERY_TICKET_REWARD,
+                PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD,
                 PlayerDeliveryRecord::TYPE_VIP_UPGRADE_BONUS,
                 PlayerDeliveryRecord::TYPE_BIRTHDAY_BONUS,
                 PlayerDeliveryRecord::TYPE_REVERSE_WATER_POOL,
@@ -4771,6 +4772,7 @@ class PlayerController
         foreach ($records as $record) {
             $typeName = match ($record->type) {
                 PlayerDeliveryRecord::TYPE_LOTTERY_TICKET_REWARD => trans('lottery_ticket_reward', [], 'message'),
+                PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD => trans('red_packet_reward', [], 'message'),
                 PlayerDeliveryRecord::TYPE_VIP_UPGRADE_BONUS => trans('vip_upgrade_bonus', [], 'message'),
                 PlayerDeliveryRecord::TYPE_BIRTHDAY_BONUS => trans('vip_birthday_bonus', [], 'message'),
                 PlayerDeliveryRecord::TYPE_REVERSE_WATER_POOL => trans('reverse_water_pool', [], 'message'),
