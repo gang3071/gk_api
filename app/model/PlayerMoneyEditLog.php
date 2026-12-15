@@ -70,6 +70,7 @@ class PlayerMoneyEditLog extends Model
     const REVERSE_WATER_POOL = 20; // 反水池反水领取
     const VIP_DAILY_LOGIN_BONUS = 21; // VIP每日登录奖励
     const REVERSE_CHILDREN_CASHBACK = 22; // 推廣紅利
+    const RED_PACKET_REWARD = 23; // 紅包牆獎勵
 
     protected $table = 'player_money_edit_log';
 

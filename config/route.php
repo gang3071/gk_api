@@ -319,6 +319,14 @@ Route::group('/api', function () {
         // 一键领取
         Route::post('/receive-all-lottery', [\app\api\controller\v1\LotteryController::class, 'receiveAllLottery']);
 
+        // ========== 紅包牆系統 ==========
+        // 取得紅包牆狀態（活動資訊 + 格子列表）
+        Route::post('/red-packet/wall', [\app\api\controller\v1\RedPacketController::class, 'wall']);
+        // 查詢玩家剩餘機會數
+        Route::post('/red-packet/chances', [\app\api\controller\v1\RedPacketController::class, 'chances']);
+        // 玩家選包（領取格子）
+        Route::post('/red-packet/claim', [\app\api\controller\v1\RedPacketController::class, 'claim']);
+
         // ========== 摸奖券系统 ==========
         // 获取当前活动（含详情、奖品、进度）
         Route::post('/lottery-ticket/current-activity', [\app\api\controller\v1\LotteryTicketController::class, 'getCurrentActivity']);
