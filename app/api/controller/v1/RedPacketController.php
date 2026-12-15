@@ -8,6 +8,7 @@ use app\model\LotteryTicketActivity;
 use app\model\Player;
 use app\model\PlayerDeliveryRecord;
 use app\model\PlayerMoneyEditLog;
+use app\model\PlayerPointsRecord;
 use app\model\RedPacketActivity;
 use app\model\RedPacketChance;
 use app\model\RedPacketSlot;
@@ -225,6 +226,28 @@ class RedPacketController
                 ];
             });
 
+            // 積分獎勵：transaction 提交後推 WebSocket 彈窗
+            if ($result['prize_type'] === RedPacketSlot::PRIZE_POINTS && !empty($result['reward_detail']['points_added'])) {
+                $detail = $result['reward_detail'];
+                try {
+                    sendSocketMessage('player-' . $player->id, [
+                        'msg_type'         => 'player_points',
+                        'player_id'        => $player->id,
+                        'source'           => PlayerPointsRecord::SOURCE_RED_PACKET,
+                        'points'           => $detail['points_added'],
+                        'available_points' => $detail['available_points'],
+                        'total_points'     => $detail['total_points'],
+                        'remark'           => '紅包牆積分獎勵',
+                        'timestamp'        => time(),
+                    ]);
+                } catch (Throwable $e) {
+                    Log::warning('[RedPacket] WebSocket 推送積分彈窗失敗', [
+                        'player_id' => $player->id,
+                        'error'     => $e->getMessage(),
+                    ]);
+                }
+            }
+
             return jsonSuccessResponse('恭喜領取成功！', $result);
 
         } catch (\RuntimeException $e) {
@@ -329,12 +352,16 @@ class RedPacketController
         $result = PlayerPointsService::addPoints(
             $player->id,
             $points,
-            5, // TYPE_ACTIVITY
-            'activity',
+            PlayerPointsRecord::TYPE_RED_PACKET,
+            PlayerPointsRecord::SOURCE_RED_PACKET,
             "紅包牆活動「{$activity->name}」積分獎勵"
         );
 
-        return ['points_added' => $points, 'total_points' => $result['total_points'] ?? 0];
+        return [
+            'points_added'     => $points,
+            'total_points'     => $result['total_points'] ?? 0,
+            'available_points' => $result['available_points'] ?? 0,
+        ];
     }
 
     /**
