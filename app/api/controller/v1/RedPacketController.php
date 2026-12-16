@@ -158,7 +158,8 @@ class RedPacketController
         }
 
         try {
-            $result = Db::transaction(function () use ($player, $activityId, $slotIndex) {
+            // 事務：僅做 DB 狀態標記，不觸碰 Redis（Redis 寫入不受事務保護，不可在此執行）
+            [$activity, $slot] = Db::transaction(function () use ($player, $activityId, $slotIndex) {
                 // 1. 驗證活動仍在進行中（無鎖，僅快速校驗）
                 $activity = RedPacketActivity::where('id', $activityId)
                     ->where('department_id', $player->department_id)
@@ -200,9 +201,9 @@ class RedPacketController
                 $now = now()->toDateTimeString();
 
                 // 4. 標記機會已使用
-                $chance->is_used     = 1;
+                $chance->is_used      = 1;
                 $chance->used_slot_id = $slot->id;
-                $chance->used_at     = $now;
+                $chance->used_at      = $now;
                 $chance->save();
 
                 // 5. 標記格子已領取
@@ -214,30 +215,37 @@ class RedPacketController
                 // 6. 活動領取計數 +1
                 RedPacketActivity::where('id', $activityId)->increment('claimed_count');
 
-                // 7. 發放獎勵
-                $rewardResult = $this->issueReward($player, $activity, $slot);
-
-                return [
-                    'prize_type'    => $slot->prize_type,
-                    'prize_value'   => floatval($slot->prize_value),
-                    'prize_name'    => $slot->prize_name,
-                    'prize_image'   => $slot->prize_image,
-                    'slot_index'    => $slot->slot_index,
-                    'reward_detail' => $rewardResult,
-                ];
+                return [$activity, $slot];
             });
 
-            // 積分獎勵：transaction 提交後推 WebSocket 彈窗
-            if ($result['prize_type'] === RedPacketSlot::PRIZE_POINTS && !empty($result['reward_detail']['points_added'])) {
-                $detail = $result['reward_detail'];
+            // 7. 事務 commit 後才發放獎勵
+            // issueReward 包含 Redis 寫入（WalletService::add、lottery ticket sequence），
+            // 必須在 commit 後執行，確保 DB rollback 不會導致 Redis 餘額已加卻無法還原（雙重入帳）
+            try {
+                $rewardResult = $this->issueReward($player, $activity, $slot);
+            } catch (Throwable $e) {
+                // 事務已 commit，此錯誤不會還原 slot/chance，需人工補發
+                Log::critical('[RedPacket] 獎勵發放失敗（事務已提交，需人工處理）', [
+                    'player_id'   => $player->id,
+                    'activity_id' => $activityId,
+                    'slot_id'     => $slot->id,
+                    'prize_type'  => $slot->prize_type,
+                    'prize_value' => $slot->prize_value,
+                    'error'       => $e->getMessage(),
+                ]);
+                return jsonFailResponse('獎勵發放異常，請聯繫客服處理', [], 500);
+            }
+
+            // 積分獎勵：推 WebSocket 彈窗
+            if ($slot->prize_type === RedPacketSlot::PRIZE_POINTS && !empty($rewardResult['points_added'])) {
                 try {
                     sendSocketMessage('player-' . $player->id, [
                         'msg_type'         => 'player_points',
                         'player_id'        => $player->id,
                         'source'           => PlayerPointsRecord::SOURCE_RED_PACKET,
-                        'points'           => $detail['points_added'],
-                        'available_points' => $detail['available_points'],
-                        'total_points'     => $detail['total_points'],
+                        'points'           => $rewardResult['points_added'],
+                        'available_points' => $rewardResult['available_points'],
+                        'total_points'     => $rewardResult['total_points'],
                         'remark'           => '紅包牆積分獎勵',
                         'timestamp'        => time(),
                     ]);
@@ -249,7 +257,14 @@ class RedPacketController
                 }
             }
 
-            return jsonSuccessResponse('恭喜領取成功！', $result);
+            return jsonSuccessResponse('恭喜領取成功！', [
+                'prize_type'    => $slot->prize_type,
+                'prize_value'   => floatval($slot->prize_value),
+                'prize_name'    => $slot->prize_name,
+                'prize_image'   => $slot->prize_image,
+                'slot_index'    => $slot->slot_index,
+                'reward_detail' => $rewardResult,
+            ]);
 
         } catch (\RuntimeException $e) {
             return jsonFailResponse($e->getMessage(), [], 400);
@@ -268,7 +283,7 @@ class RedPacketController
 
     /**
      * 根據獎品類型發放獎勵
-     * 在 DB transaction 內呼叫，外部統一回滾
+     * 必須在 Db::transaction() commit 之後呼叫（含 Redis 寫入，不受 DB rollback 保護）
      *
      * @return array 額外描述資訊（提供給前端顯示）
      */
