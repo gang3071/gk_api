@@ -309,6 +309,29 @@ class RedPacketController
                 }
             }
 
+            // 廣播紅包被拆開事件（所有在該活動頁面的玩家均可收到，用於展示拆包特效）
+            try {
+                sendSocketMessage('red-packet-' . $activityId, [
+                    'msg_type'    => 'red_packet_claimed',
+                    'activity_id' => $activityId,
+                    'slot_index'  => $slot->slot_index,
+                    'prize_type'  => $slot->prize_type,
+                    'prize_value' => floatval($slot->prize_value),
+                    'prize_name'  => $slot->prize_name,
+                    'prize_image' => $slot->prize_image,
+                    'player_name' => $player->name ?: ('玩家' . substr($player->uuid, -4)),
+                    'player_uuid' => $player->uuid,
+                    'claimed_at'  => $slot->claimed_at,
+                    'timestamp'   => time(),
+                ]);
+            } catch (Throwable $e) {
+                Log::warning('[RedPacket] WebSocket 廣播拆包事件失敗', [
+                    'activity_id' => $activityId,
+                    'slot_index'  => $slot->slot_index,
+                    'error'       => $e->getMessage(),
+                ]);
+            }
+
             // 推送可用紅包機會數量變更（消耗 1 次機會）
             $this->pushRedPacketChancesUpdate($player);
 
