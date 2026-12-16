@@ -105,7 +105,8 @@ class RedPacketController
     }
 
     /**
-     * 查詢玩家在當前門店進行中活動的可用紅包機會總數
+     * 查詢玩家在當前門店進行中活動的可用紅包機會總數，同時返回進行中活動資訊
+     * 用於首頁角標顯示與活動入口展示
      *
      * @param Request $request
      * @return Response
@@ -115,19 +116,36 @@ class RedPacketController
     {
         $player = checkPlayer();
 
-        $available = RedPacketChance::query()
-            ->join('red_packet_activity as rpa', 'red_packet_chance.activity_id', '=', 'rpa.id')
-            ->where('red_packet_chance.player_id', $player->id)
-            ->where('red_packet_chance.is_used', 0)
-            ->where('rpa.department_id', $player->department_id)
-            ->where('rpa.status', RedPacketActivity::STATUS_ACTIVE)
-            ->where(function ($q) {
-                $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', date('Y-m-d H:i:s'));
-            })
-            ->count('red_packet_chance.id');
+        // 查找門店當前進行中的活動（同一門店同時只有一個）
+        $activity = RedPacketActivity::where('department_id', $player->department_id)
+            ->where('status', RedPacketActivity::STATUS_ACTIVE)
+            ->first();
+
+        if (!$activity) {
+            return jsonSuccessResponse('success', [
+                'available_chances' => 0,
+                'activity'          => null,
+            ]);
+        }
+
+        // 統計玩家在該活動的可用機會數
+        $available = RedPacketChance::where('activity_id', $activity->id)
+            ->where('player_id', $player->id)
+            ->where('is_used', 0)
+            ->count();
 
         return jsonSuccessResponse('success', [
             'available_chances' => $available,
+            'activity'          => [
+                'id'               => $activity->id,
+                'name'             => $activity->name,
+                'banner_url'       => $activity->banner_url ?? '',
+                'total_slots'      => $activity->total_slots,
+                'claimed_count'    => $activity->claimed_count,
+                'wager_per_chance' => floatval($activity->wager_per_chance),
+                'start_at'         => $activity->start_at,
+                'end_at'           => $activity->end_at,
+            ],
         ]);
     }
 
