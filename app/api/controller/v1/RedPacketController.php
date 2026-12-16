@@ -54,9 +54,10 @@ class RedPacketController
             return jsonFailResponse('活動不存在或已結束', [], 404);
         }
 
-        // 格子列表（已領取的揭露獎品，未領取的隱藏）
+        // 格子列表（已領取的揭露獎品，未領取的隱藏）；上限 10000 防止超大活動撐爆回應
         $slots = RedPacketSlot::where('activity_id', $activityId)
             ->orderBy('slot_index')
+            ->limit(10000)
             ->get(['slot_index', 'status', 'prize_type', 'prize_value', 'prize_name', 'prize_image', 'claimed_player_id', 'claimed_at'])
             ->map(function ($slot) use ($player) {
                 $data = [
