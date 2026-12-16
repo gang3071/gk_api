@@ -105,44 +105,6 @@ class RedPacketController
     }
 
     /**
-     * 查詢玩家在指定活動的剩餘機會數
-     *
-     * @param Request $request
-     * @return Response
-     * @throws PlayerCheckException
-     */
-    public function chances(Request $request): Response
-    {
-        $player = checkPlayer();
-
-        // 自動查找當前門店進行中的活動（同一門店同時只有一個活動）
-        $activity = RedPacketActivity::where('department_id', $player->department_id)
-            ->where('status', RedPacketActivity::STATUS_ACTIVE)
-            ->where(function ($q) {
-                $q->whereNull('end_at')->orWhere('end_at', '>=', now());
-            })
-            ->first(['id']);
-
-        if (!$activity) {
-            return jsonFailResponse('目前沒有進行中的紅包牆活動', [], 404);
-        }
-
-        $remaining = RedPacketChance::where('activity_id', $activity->id)
-            ->where('player_id', $player->id)
-            ->where('is_used', 0)
-            ->count();
-
-        $total = RedPacketChance::where('activity_id', $activity->id)
-            ->where('player_id', $player->id)
-            ->count();
-
-        return jsonSuccessResponse('success', [
-            'remaining_chances' => $remaining,
-            'total_chances'     => $total,
-        ]);
-    }
-
-    /**
      * 查詢玩家在當前門店進行中活動的可用紅包機會總數
      *
      * @param Request $request

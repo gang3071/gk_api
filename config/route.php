@@ -320,11 +320,9 @@ Route::group('/api', function () {
         Route::post('/receive-all-lottery', [\app\api\controller\v1\LotteryController::class, 'receiveAllLottery']);
 
         // ========== 紅包牆系統 ==========
-        // 取得紅包牆狀態（活動資訊 + 格子列表）
+        // 取得紅包牆狀態（活動資訊 + 格子列表，含 remaining_chances）
         Route::post('/red-packet/wall', [\app\api\controller\v1\RedPacketController::class, 'wall']);
-        // 查詢玩家剩餘機會數（指定活動）
-        Route::post('/red-packet/chances', [\app\api\controller\v1\RedPacketController::class, 'chances']);
-        // 查詢玩家所有進行中活動的可用機會總數（可選 activity_id 篩選）
+        // 查詢玩家在進行中活動的可用機會總數（用於首頁角標）
         Route::post('/red-packet/available-chances', [\app\api\controller\v1\RedPacketController::class, 'availableChances']);
         // 玩家選包（領取格子）
         Route::post('/red-packet/claim', [\app\api\controller\v1\RedPacketController::class, 'claim']);
