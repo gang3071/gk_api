@@ -178,18 +178,21 @@ class RedPacketController
      */
     public function claim(Request $request): Response
     {
-        $player    = checkPlayer();
-        $slotIndex = intval($request->input('slot_index', 0));
+        $player     = checkPlayer();
+        $activityId = intval($request->input('activity_id', 0));
+        $slotIndex  = intval($request->input('slot_index', 0));
 
-        if ($slotIndex <= 0) {
+        if ($activityId <= 0 || $slotIndex <= 0) {
             return jsonFailResponse('缺少必要參數', [], 400);
         }
 
         try {
             // 事務：僅做 DB 狀態標記，不觸碰 Redis（Redis 寫入不受事務保護，不可在此執行）
-            [$activity, $slot] = Db::transaction(function () use ($player, $slotIndex) {
-                // 1. 查找當前門店進行中的活動（同一門店同時只有一個活動）
-                $activity = RedPacketActivity::where('department_id', $player->department_id)
+            [$activity, $slot] = Db::transaction(function () use ($player, $activityId, $slotIndex) {
+                // 1. 驗證客戶端指定的活動仍在進行中（客戶端從 wall() 取得 activity_id）
+                // 帶入 activity_id 可防止活動切換時客戶端誤對新活動的格子下單
+                $activity = RedPacketActivity::where('id', $activityId)
+                    ->where('department_id', $player->department_id)
                     ->where('status', RedPacketActivity::STATUS_ACTIVE)
                     ->where(function ($q) {
                         $q->whereNull('end_at')->orWhere('end_at', '>=', now());
@@ -197,10 +200,8 @@ class RedPacketController
                     ->first();
 
                 if (!$activity) {
-                    throw new \RuntimeException('目前沒有進行中的紅包牆活動');
+                    throw new \RuntimeException('活動不存在或已結束，請重新進入紅包牆');
                 }
-
-                $activityId = $activity->id;
 
                 // 2. FOR UPDATE 鎖定一筆未使用機會（防止並發重複消耗）
                 $chance = RedPacketChance::where('activity_id', $activityId)
@@ -335,10 +336,10 @@ class RedPacketController
             return jsonFailResponse($e->getMessage(), [], 400);
         } catch (Throwable $e) {
             Log::error('[RedPacket] 選包失敗', [
-                'player_id'    => $player->id,
-                'department_id' => $player->department_id,
-                'slot_index'   => $slotIndex,
-                'error'        => $e->getMessage(),
+                'player_id'   => $player->id,
+                'activity_id' => $activityId,
+                'slot_index'  => $slotIndex,
+                'error'       => $e->getMessage(),
             ]);
             return jsonFailResponse('系統繁忙，請稍後再試', [], 500);
         }
