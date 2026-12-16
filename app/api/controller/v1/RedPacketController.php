@@ -39,13 +39,8 @@ class RedPacketController
         $page     = max(1, intval($request->input('page', 1)));
         $pageSize = 30;
 
-        // 同一門店同時只有一個進行中活動，由服務端自動查找，客戶端無需傳 activity_id
-        $activity = RedPacketActivity::where('department_id', $player->department_id)
-            ->where('status', RedPacketActivity::STATUS_ACTIVE)
-            ->where(function ($q) {
-                $q->whereNull('end_at')->orWhere('end_at', '>=', date('Y-m-d H:i:s'));
-            })
-            ->first();
+        // 由服務端根據玩家門店自動查找對應進行中活動，客戶端無需傳 activity_id
+        $activity = $this->findActiveActivityForPlayer($player);
 
         if (!$activity) {
             return jsonFailResponse('目前沒有進行中的紅包牆活動', [], 404);
@@ -116,10 +111,8 @@ class RedPacketController
     {
         $player = checkPlayer();
 
-        // 查找門店當前進行中的活動（同一門店同時只有一個）
-        $activity = RedPacketActivity::where('department_id', $player->department_id)
-            ->where('status', RedPacketActivity::STATUS_ACTIVE)
-            ->first();
+        // 查找玩家門店對應的進行中活動
+        $activity = $this->findActiveActivityForPlayer($player);
 
         if (!$activity) {
             return jsonSuccessResponse('success', [
@@ -176,9 +169,6 @@ class RedPacketController
                 $activity = RedPacketActivity::where('id', $activityId)
                     ->where('department_id', $player->department_id)
                     ->where('status', RedPacketActivity::STATUS_ACTIVE)
-                    ->where(function ($q) {
-                        $q->whereNull('end_at')->orWhere('end_at', '>=', date('Y-m-d H:i:s'));
-                    })
                     ->first();
 
                 if (!$activity) {
@@ -331,21 +321,18 @@ class RedPacketController
 
     /**
      * 推送玩家可用紅包機會數量變更 WebSocket 通知
-     * 查詢該玩家在所有進行中活動的未使用機會總數並推送
+     * 查詢該玩家所在門店進行中活動的未使用機會數並推送
      */
     private function pushRedPacketChancesUpdate(Player $player): void
     {
         try {
-            $available = RedPacketChance::query()
-                ->join('red_packet_activity as rpa', 'red_packet_chance.activity_id', '=', 'rpa.id')
-                ->where('red_packet_chance.player_id', $player->id)
-                ->where('red_packet_chance.is_used', 0)
-                ->where('rpa.department_id', $player->department_id)
-                ->where('rpa.status', RedPacketActivity::STATUS_ACTIVE)
-                ->where(function ($q) {
-                    $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', date('Y-m-d H:i:s'));
-                })
-                ->count('red_packet_chance.id');
+            $activity  = $this->findActiveActivityForPlayer($player);
+            $available = $activity
+                ? RedPacketChance::where('activity_id', $activity->id)
+                    ->where('player_id', $player->id)
+                    ->where('is_used', 0)
+                    ->count()
+                : 0;
 
             sendSocketMessage('player-' . $player->id, [
                 'msg_type'          => 'red_packet_chances',
@@ -359,6 +346,42 @@ class RedPacketController
                 'error'     => $e->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * 查找玩家門店對應的進行中活動
+     * - 活動無門店 scope → 適用所有門店
+     * - 活動有門店 scope → 僅適用 scope 內的門店（ref_id = player.store_admin_id）
+     * - 不同門店可同時有不同的進行中活動
+     */
+    private function findActiveActivityForPlayer(Player $player): ?RedPacketActivity
+    {
+        $storeAdminId = intval($player->store_admin_id ?? 0);
+
+        $query = RedPacketActivity::where('department_id', $player->department_id)
+            ->where('status', RedPacketActivity::STATUS_ACTIVE);
+
+        if ($storeAdminId > 0) {
+            $query->where(function ($q) use ($storeAdminId) {
+                // 無門店 scope（全門店適用）
+                $q->whereNotExists(function ($sub) {
+                        $sub->select(Db::raw(1))
+                            ->from('red_packet_wager_scope')
+                            ->whereColumn('red_packet_wager_scope.activity_id', 'red_packet_activity.id')
+                            ->where('red_packet_wager_scope.scope_type', 'department');
+                    })
+                  // 或此門店已在 scope 內
+                  ->orWhereExists(function ($sub) use ($storeAdminId) {
+                        $sub->select(Db::raw(1))
+                            ->from('red_packet_wager_scope')
+                            ->whereColumn('red_packet_wager_scope.activity_id', 'red_packet_activity.id')
+                            ->where('red_packet_wager_scope.scope_type', 'department')
+                            ->where('red_packet_wager_scope.ref_id', $storeAdminId);
+                    });
+            });
+        }
+
+        return $query->first();
     }
 
     /**
