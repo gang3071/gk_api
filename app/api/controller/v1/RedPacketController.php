@@ -175,6 +175,12 @@ class RedPacketController
                     throw new \RuntimeException('活動不存在或已結束，請重新進入紅包牆');
                 }
 
+                // 1.5 驗證此活動的門店 scope 包含該玩家（防止提交其他門店的 activity_id）
+                $playerActivity = $this->findActiveActivityForPlayer($player);
+                if (!$playerActivity || $playerActivity->id !== $activityId) {
+                    throw new \RuntimeException('此活動不適用於您的帳號');
+                }
+
                 // 2. FOR UPDATE 鎖定一筆未使用機會（防止並發重複消耗）
                 $chance = RedPacketChance::where('activity_id', $activityId)
                     ->where('player_id', $player->id)
@@ -362,15 +368,14 @@ class RedPacketController
             ->where('status', RedPacketActivity::STATUS_ACTIVE);
 
         if ($storeAdminId > 0) {
+            // 有門店的玩家：匹配「全渠道活動（無 department scope）」或「此門店的活動」
             $query->where(function ($q) use ($storeAdminId) {
-                // 無門店 scope（全門店適用）
                 $q->whereNotExists(function ($sub) {
                         $sub->select(Db::raw(1))
                             ->from('red_packet_wager_scope')
                             ->whereColumn('red_packet_wager_scope.activity_id', 'red_packet_activity.id')
                             ->where('red_packet_wager_scope.scope_type', 'department');
                     })
-                  // 或此門店已在 scope 內
                   ->orWhereExists(function ($sub) use ($storeAdminId) {
                         $sub->select(Db::raw(1))
                             ->from('red_packet_wager_scope')
@@ -379,9 +384,18 @@ class RedPacketController
                             ->where('red_packet_wager_scope.ref_id', $storeAdminId);
                     });
             });
+        } else {
+            // 無門店的玩家（store_admin_id=0）：只匹配全渠道活動（無任何 department scope 記錄）
+            $query->whereNotExists(function ($sub) {
+                $sub->select(Db::raw(1))
+                    ->from('red_packet_wager_scope')
+                    ->whereColumn('red_packet_wager_scope.activity_id', 'red_packet_activity.id')
+                    ->where('red_packet_wager_scope.scope_type', 'department');
+            });
         }
 
-        return $query->first();
+        // M1: 加 ORDER BY 保證多個符合條件活動時結果確定（取最新建立的）
+        return $query->orderBy('id', 'desc')->first();
     }
 
     /**
