@@ -35,17 +35,12 @@ class RedPacketController
      */
     public function wall(Request $request): Response
     {
-        $player = checkPlayer();
-        $activityId = intval($request->input('activity_id', 0));
-        $page       = max(1, intval($request->input('page', 1)));
-        $pageSize   = 30;
+        $player   = checkPlayer();
+        $page     = max(1, intval($request->input('page', 1)));
+        $pageSize = 30;
 
-        if ($activityId <= 0) {
-            return jsonFailResponse('缺少 activity_id 參數', [], 400);
-        }
-
-        $activity = RedPacketActivity::where('id', $activityId)
-            ->where('department_id', $player->department_id)
+        // 同一門店同時只有一個進行中活動，由服務端自動查找，客戶端無需傳 activity_id
+        $activity = RedPacketActivity::where('department_id', $player->department_id)
             ->where('status', RedPacketActivity::STATUS_ACTIVE)
             ->where(function ($q) {
                 $q->whereNull('end_at')->orWhere('end_at', '>=', now());
@@ -53,9 +48,10 @@ class RedPacketController
             ->first();
 
         if (!$activity) {
-            return jsonFailResponse('活動不存在或已結束', [], 404);
+            return jsonFailResponse('目前沒有進行中的紅包牆活動', [], 404);
         }
 
+        $activityId = $activity->id;
         $totalSlots = $activity->total_slots;
         $totalPages = $totalSlots > 0 ? (int)ceil($totalSlots / $pageSize) : 1;
 
@@ -191,20 +187,18 @@ class RedPacketController
      */
     public function claim(Request $request): Response
     {
-        $player = checkPlayer();
-        $activityId = intval($request->input('activity_id', 0));
-        $slotIndex  = intval($request->input('slot_index', 0));
+        $player    = checkPlayer();
+        $slotIndex = intval($request->input('slot_index', 0));
 
-        if ($activityId <= 0 || $slotIndex <= 0) {
+        if ($slotIndex <= 0) {
             return jsonFailResponse('缺少必要參數', [], 400);
         }
 
         try {
             // 事務：僅做 DB 狀態標記，不觸碰 Redis（Redis 寫入不受事務保護，不可在此執行）
-            [$activity, $slot] = Db::transaction(function () use ($player, $activityId, $slotIndex) {
-                // 1. 驗證活動仍在進行中（無鎖，僅快速校驗）
-                $activity = RedPacketActivity::where('id', $activityId)
-                    ->where('department_id', $player->department_id)
+            [$activity, $slot] = Db::transaction(function () use ($player, $slotIndex) {
+                // 1. 查找當前門店進行中的活動（同一門店同時只有一個活動）
+                $activity = RedPacketActivity::where('department_id', $player->department_id)
                     ->where('status', RedPacketActivity::STATUS_ACTIVE)
                     ->where(function ($q) {
                         $q->whereNull('end_at')->orWhere('end_at', '>=', now());
@@ -212,8 +206,10 @@ class RedPacketController
                     ->first();
 
                 if (!$activity) {
-                    throw new \RuntimeException('活動不存在或已結束');
+                    throw new \RuntimeException('目前沒有進行中的紅包牆活動');
                 }
+
+                $activityId = $activity->id;
 
                 // 2. FOR UPDATE 鎖定一筆未使用機會（防止並發重複消耗）
                 $chance = RedPacketChance::where('activity_id', $activityId)
@@ -279,7 +275,7 @@ class RedPacketController
                 // 事務已 commit，此錯誤不會還原 slot/chance，需人工補發
                 Log::critical('[RedPacket] 獎勵發放失敗（事務已提交，需人工處理）', [
                     'player_id'   => $player->id,
-                    'activity_id' => $activityId,
+                    'activity_id' => $activity->id,
                     'slot_id'     => $slot->id,
                     'prize_type'  => $slot->prize_type,
                     'prize_value' => $slot->prize_value,
@@ -311,9 +307,9 @@ class RedPacketController
 
             // 廣播紅包被拆開事件（所有在該活動頁面的玩家均可收到，用於展示拆包特效）
             try {
-                sendSocketMessage('red-packet-' . $activityId, [
+                sendSocketMessage('red-packet-' . $activity->id, [
                     'msg_type'    => 'red_packet_claimed',
-                    'activity_id' => $activityId,
+                    'activity_id' => $activity->id,
                     'slot_index'  => $slot->slot_index,
                     'prize_type'  => $slot->prize_type,
                     'prize_value' => floatval($slot->prize_value),
@@ -326,7 +322,7 @@ class RedPacketController
                 ]);
             } catch (Throwable $e) {
                 Log::warning('[RedPacket] WebSocket 廣播拆包事件失敗', [
-                    'activity_id' => $activityId,
+                    'activity_id' => $activity->id,
                     'slot_index'  => $slot->slot_index,
                     'error'       => $e->getMessage(),
                 ]);
@@ -348,10 +344,10 @@ class RedPacketController
             return jsonFailResponse($e->getMessage(), [], 400);
         } catch (Throwable $e) {
             Log::error('[RedPacket] 選包失敗', [
-                'player_id'   => $player->id,
-                'activity_id' => $activityId,
-                'slot_index'  => $slotIndex,
-                'error'       => $e->getMessage(),
+                'player_id'    => $player->id,
+                'department_id' => $player->department_id,
+                'slot_index'   => $slotIndex,
+                'error'        => $e->getMessage(),
             ]);
             return jsonFailResponse('系統繁忙，請稍後再試', [], 500);
         }
