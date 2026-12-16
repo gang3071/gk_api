@@ -206,9 +206,12 @@ class RedPacketController
                     throw new \RuntimeException('此格子已被領取，請選擇其他格子');
                 }
 
-                // 3.5 chance/slot 已鎖定後重新驗證活動狀態
-                // 防止 endActivity() 在步驟 1 活動查詢返回後才完成，造成活動已結束仍可領取
-                // 不對 activity 加 lockForUpdate（避免所有並發 claim 序列化），只做新鮮度確認
+                // 3.5 快速狀態確認（快照讀，非並發安全的嚴格 barrier）
+                // 真正防止「claim 與 endActivity 競爭」的保護來自 step 2 的 lockForUpdate：
+                //   endActivity 的 DELETE WHERE is_used=0 必須等待 step 2 持有的行鎖釋放，
+                //   claim commit 後 chance.is_used=1，endActivity 的 DELETE 不匹配，合法領取完成。
+                // 此 exists() 是額外的防禦層，可提前拒絕已明確結束的活動，但在事務啟動後
+                // 才提交的 endActivity 仍可能因 REPEATABLE READ 快照而被忽略。
                 $activityStillActive = RedPacketActivity::where('id', $activityId)
                     ->where('status', RedPacketActivity::STATUS_ACTIVE)
                     ->exists();
