@@ -14,6 +14,7 @@ use app\model\PlayerDisabledGame;
 use app\model\PlayerEnterGameRecord;
 use app\model\PlayerGamePlatform;
 use app\model\PlayerWalletTransfer;
+use app\model\StoreDisabledPlatform;
 use app\model\StoreSetting;
 use app\service\ClientMaintainService;
 use app\service\game\GameServiceFactory;
@@ -79,7 +80,10 @@ class GamePlatformController
             return jsonFailResponse(trans('platform_no_permission', [], 'message'));
         }
         // 获取渠道开启的游戏平台ID列表
-        $channelPlatformIds = json_decode($player->channel->game_platform, true);
+        $channelPlatformIds = json_decode($player->channel->game_platform, true) ?: [];
+
+        // 店家游戏厂商禁用开关：被店家禁用的平台不展示
+        $channelPlatformIds = array_values(array_diff($channelPlatformIds, $this->getStoreDisabledPlatformIds($player)));
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -283,7 +287,10 @@ class GamePlatformController
         }
 
         // 获取渠道开启的游戏平台ID列表
-        $channelPlatformIds = json_decode($player->channel->game_platform, true);
+        $channelPlatformIds = json_decode($player->channel->game_platform, true) ?: [];
+
+        // 店家游戏厂商禁用开关：被店家禁用的平台不展示
+        $channelPlatformIds = array_values(array_diff($channelPlatformIds, $this->getStoreDisabledPlatformIds($player)));
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -394,7 +401,10 @@ class GamePlatformController
         $data['size'] = $data['size'] ?? 20;
 
         // 获取渠道开启的游戏平台ID列表
-        $channelPlatformIds = json_decode($player->channel->game_platform, true);
+        $channelPlatformIds = json_decode($player->channel->game_platform, true) ?: [];
+
+        // 店家游戏厂商禁用开关：被店家禁用的平台不展示
+        $channelPlatformIds = array_values(array_diff($channelPlatformIds, $this->getStoreDisabledPlatformIds($player)));
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -1271,6 +1281,11 @@ class GamePlatformController
             return jsonFailResponse(trans('game_platform_not_enabled', [], 'message'));
         }
 
+        // 店家游戏厂商禁用开关：被店家禁用的平台不可进入
+        if (in_array((int)$game->platform_id, $this->getStoreDisabledPlatformIds($player), false)) {
+            return jsonFailResponse(trans('game_platform_not_enabled', [], 'message'));
+        }
+
         try {
             $lang = locale() ?? 'zh_TW';
             $lang = Str::replace('_', '-', $lang);
@@ -1336,7 +1351,10 @@ class GamePlatformController
         }
 
         // 获取渠道开启的游戏平台ID列表
-        $channelPlatformIds = json_decode($player->channel->game_platform, true);
+        $channelPlatformIds = json_decode($player->channel->game_platform, true) ?: [];
+
+        // 店家游戏厂商禁用开关：被店家禁用的平台不展示
+        $channelPlatformIds = array_values(array_diff($channelPlatformIds, $this->getStoreDisabledPlatformIds($player)));
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', ['list' => []]);
@@ -1409,5 +1427,28 @@ class GamePlatformController
         }
 
         return jsonSuccessResponse('success', ['list' => $gameData]);
+    }
+
+    /**
+     * 获取店家禁用的游戏平台ID列表（游戏厂商禁用开关）
+     *
+     * 店家在后台「店家管理 - 游戏厂商禁用」里禁用的平台（store_disabled_platform
+     * status=1），该店家玩家的平台/游戏列表不展示、也不可进入。
+     *
+     * @param \app\model\Player $player
+     * @return array
+     */
+    protected function getStoreDisabledPlatformIds($player): array
+    {
+        $storeAdminId = (int)($player->store_admin_id ?? 0);
+        if ($storeAdminId <= 0) {
+            return [];
+        }
+
+        return StoreDisabledPlatform::query()
+            ->where('store_admin_id', $storeAdminId)
+            ->where('status', 1)
+            ->pluck('platform_id')
+            ->toArray();
     }
 }
