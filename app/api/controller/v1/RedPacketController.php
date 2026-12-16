@@ -37,6 +37,8 @@ class RedPacketController
     {
         $player = checkPlayer();
         $activityId = intval($request->input('activity_id', 0));
+        $page       = max(1, intval($request->input('page', 1)));
+        $pageSize   = 30;
 
         if ($activityId <= 0) {
             return jsonFailResponse('缺少 activity_id 參數', [], 400);
@@ -54,10 +56,13 @@ class RedPacketController
             return jsonFailResponse('活動不存在或已結束', [], 404);
         }
 
-        // 格子列表（已領取的揭露獎品，未領取的隱藏）；上限 10000 防止超大活動撐爆回應
+        $totalSlots = $activity->total_slots;
+        $totalPages = $totalSlots > 0 ? (int)ceil($totalSlots / $pageSize) : 1;
+
+        // 格子列表分頁（每頁 30 筆，按 slot_index 排序）
         $slots = RedPacketSlot::where('activity_id', $activityId)
             ->orderBy('slot_index')
-            ->limit(10000)
+            ->forPage($page, $pageSize)
             ->get(['slot_index', 'status', 'prize_type', 'prize_value', 'prize_name', 'prize_image', 'claimed_player_id', 'claimed_at'])
             ->map(function ($slot) use ($player) {
                 $data = [
@@ -89,14 +94,17 @@ class RedPacketController
                 'name'                => $activity->name,
                 'description'         => $activity->description ?? '',
                 'banner_url'          => $activity->banner_url ?? '',
-                'total_slots'         => $activity->total_slots,
+                'total_slots'         => $totalSlots,
                 'claimed_count'       => $activity->claimed_count,
                 'wager_per_chance'    => floatval($activity->wager_per_chance),
                 'start_at'            => $activity->start_at,
                 'end_at'              => $activity->end_at,
                 'remaining_chances'   => $remainingChances,
             ],
-            'slots' => $slots,
+            'slots'       => $slots,
+            'page'        => $page,
+            'page_size'   => $pageSize,
+            'total_pages' => $totalPages,
         ]);
     }
 
