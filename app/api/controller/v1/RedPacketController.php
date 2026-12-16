@@ -114,27 +114,25 @@ class RedPacketController
     public function chances(Request $request): Response
     {
         $player = checkPlayer();
-        $activityId = intval($request->input('activity_id', 0));
 
-        if ($activityId <= 0) {
-            return jsonFailResponse('缺少 activity_id 參數', [], 400);
-        }
-
-        $activity = RedPacketActivity::where('id', $activityId)
-            ->where('department_id', $player->department_id)
-            ->whereIn('status', [RedPacketActivity::STATUS_ACTIVE, RedPacketActivity::STATUS_ENDED])
+        // 自動查找當前門店進行中的活動（同一門店同時只有一個活動）
+        $activity = RedPacketActivity::where('department_id', $player->department_id)
+            ->where('status', RedPacketActivity::STATUS_ACTIVE)
+            ->where(function ($q) {
+                $q->whereNull('end_at')->orWhere('end_at', '>=', now());
+            })
             ->first(['id']);
 
         if (!$activity) {
-            return jsonFailResponse('活動不存在', [], 404);
+            return jsonFailResponse('目前沒有進行中的紅包牆活動', [], 404);
         }
 
-        $remaining = RedPacketChance::where('activity_id', $activityId)
+        $remaining = RedPacketChance::where('activity_id', $activity->id)
             ->where('player_id', $player->id)
             ->where('is_used', 0)
             ->count();
 
-        $total = RedPacketChance::where('activity_id', $activityId)
+        $total = RedPacketChance::where('activity_id', $activity->id)
             ->where('player_id', $player->id)
             ->count();
 
@@ -145,8 +143,7 @@ class RedPacketController
     }
 
     /**
-     * 查詢玩家在所有進行中活動的可用紅包機會總數
-     * 可選傳入 activity_id 只查指定活動
+     * 查詢玩家在當前門店進行中活動的可用紅包機會總數
      *
      * @param Request $request
      * @return Response
@@ -155,9 +152,8 @@ class RedPacketController
     public function availableChances(Request $request): Response
     {
         $player = checkPlayer();
-        $activityId = intval($request->input('activity_id', 0));
 
-        $query = RedPacketChance::query()
+        $available = RedPacketChance::query()
             ->join('red_packet_activity as rpa', 'red_packet_chance.activity_id', '=', 'rpa.id')
             ->where('red_packet_chance.player_id', $player->id)
             ->where('red_packet_chance.is_used', 0)
@@ -165,13 +161,8 @@ class RedPacketController
             ->where('rpa.status', RedPacketActivity::STATUS_ACTIVE)
             ->where(function ($q) {
                 $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', now());
-            });
-
-        if ($activityId > 0) {
-            $query->where('red_packet_chance.activity_id', $activityId);
-        }
-
-        $available = $query->count('red_packet_chance.id');
+            })
+            ->count('red_packet_chance.id');
 
         return jsonSuccessResponse('success', [
             'available_chances' => $available,
