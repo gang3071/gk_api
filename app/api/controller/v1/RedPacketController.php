@@ -77,7 +77,7 @@ class RedPacketController
             ->values()
             ->toArray();
 
-        // 玩家剩餘機會數
+        // 玩家剩餘機會數（僅統計此活動的未使用次數，活動已結束時次數已在 endActivity 中刪除）
         $remainingChances = RedPacketChance::where('activity_id', $activityId)
             ->where('player_id', $player->id)
             ->where('is_used', 0)
@@ -137,6 +137,40 @@ class RedPacketController
         return jsonSuccessResponse('success', [
             'remaining_chances' => $remaining,
             'total_chances'     => $total,
+        ]);
+    }
+
+    /**
+     * 查詢玩家在所有進行中活動的可用紅包機會總數
+     * 可選傳入 activity_id 只查指定活動
+     *
+     * @param Request $request
+     * @return Response
+     * @throws PlayerCheckException
+     */
+    public function availableChances(Request $request): Response
+    {
+        $player = checkPlayer();
+        $activityId = intval($request->input('activity_id', 0));
+
+        $query = RedPacketChance::query()
+            ->join('red_packet_activity as rpa', 'red_packet_chance.activity_id', '=', 'rpa.id')
+            ->where('red_packet_chance.player_id', $player->id)
+            ->where('red_packet_chance.is_used', 0)
+            ->where('rpa.department_id', $player->department_id)
+            ->where('rpa.status', RedPacketActivity::STATUS_ACTIVE)
+            ->where(function ($q) {
+                $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', now());
+            });
+
+        if ($activityId > 0) {
+            $query->where('red_packet_chance.activity_id', $activityId);
+        }
+
+        $available = $query->count('red_packet_chance.id');
+
+        return jsonSuccessResponse('success', [
+            'available_chances' => $available,
         ]);
     }
 
@@ -267,6 +301,9 @@ class RedPacketController
                 }
             }
 
+            // 推送可用紅包機會數量變更（消耗 1 次機會）
+            $this->pushRedPacketChancesUpdate($player);
+
             return jsonSuccessResponse('恭喜領取成功！', [
                 'prize_type'    => $slot->prize_type,
                 'prize_value'   => floatval($slot->prize_value),
@@ -290,6 +327,38 @@ class RedPacketController
     }
 
     // ── 私有方法 ──────────────────────────────────────────────────────────────
+
+    /**
+     * 推送玩家可用紅包機會數量變更 WebSocket 通知
+     * 查詢該玩家在所有進行中活動的未使用機會總數並推送
+     */
+    private function pushRedPacketChancesUpdate(Player $player): void
+    {
+        try {
+            $available = RedPacketChance::query()
+                ->join('red_packet_activity as rpa', 'red_packet_chance.activity_id', '=', 'rpa.id')
+                ->where('red_packet_chance.player_id', $player->id)
+                ->where('red_packet_chance.is_used', 0)
+                ->where('rpa.department_id', $player->department_id)
+                ->where('rpa.status', RedPacketActivity::STATUS_ACTIVE)
+                ->where(function ($q) {
+                    $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', now());
+                })
+                ->count('red_packet_chance.id');
+
+            sendSocketMessage('player-' . $player->id, [
+                'msg_type'          => 'red_packet_chances',
+                'player_id'         => $player->id,
+                'available_chances' => $available,
+                'timestamp'         => time(),
+            ]);
+        } catch (Throwable $e) {
+            Log::warning('[RedPacket] WebSocket 推送紅包機會更新失敗', [
+                'player_id' => $player->id,
+                'error'     => $e->getMessage(),
+            ]);
+        }
+    }
 
     /**
      * 根據獎品類型發放獎勵

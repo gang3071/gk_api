@@ -156,6 +156,18 @@ class PlayerController
             $storeName = $player->storeAdmin->nickname ?? $player->storeAdmin->username ?? '';
         }
 
+        // 玩家在所有進行中活動的可用紅包機會總數
+        $availableRedPacketChances = \app\model\RedPacketChance::query()
+            ->join('red_packet_activity as rpa', 'red_packet_chance.activity_id', '=', 'rpa.id')
+            ->where('red_packet_chance.player_id', $player->id)
+            ->where('red_packet_chance.is_used', 0)
+            ->where('rpa.department_id', $player->department_id)
+            ->where('rpa.status', \app\model\RedPacketActivity::STATUS_ACTIVE)
+            ->where(function ($q) {
+                $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', now());
+            })
+            ->count('red_packet_chance.id');
+
         // 计算有效摸奖券数量（实时查询，确保数据准确）
         // ✅ 去除缓存：活动状态变更时无法及时失效缓存，导致数据不准确
         // ✅ 去除expired_at约束：活动状态已经足够判断有效性，且expired_at可能为NULL
@@ -414,6 +426,7 @@ class PlayerController
             'available_points' => (int)\app\model\PlayerPoints::getOrCreate($player->id, $player->department_id)->available_points, // 用户可用积分
             'daily_login_bonus' => $dailyLoginBonus, // 当前 VIP 等级每日登录奖励金额（0=无奖励，未满足昨日打码量时返回 0）
             'is_daily_login_bonus_received' => $isDailyLoginBonusReceived, // 今日是否已领取
+            'available_red_packet_chances' => $availableRedPacketChances, // 當前可用紅包選包機會總數
         ]);
     }
 
