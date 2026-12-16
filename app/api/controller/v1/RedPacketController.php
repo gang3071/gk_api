@@ -43,7 +43,7 @@ class RedPacketController
         $activity = RedPacketActivity::where('department_id', $player->department_id)
             ->where('status', RedPacketActivity::STATUS_ACTIVE)
             ->where(function ($q) {
-                $q->whereNull('end_at')->orWhere('end_at', '>=', now());
+                $q->whereNull('end_at')->orWhere('end_at', '>=', date('Y-m-d H:i:s'));
             })
             ->first();
 
@@ -122,7 +122,7 @@ class RedPacketController
             ->where('rpa.department_id', $player->department_id)
             ->where('rpa.status', RedPacketActivity::STATUS_ACTIVE)
             ->where(function ($q) {
-                $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', now());
+                $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', date('Y-m-d H:i:s'));
             })
             ->count('red_packet_chance.id');
 
@@ -157,7 +157,7 @@ class RedPacketController
                     ->where('department_id', $player->department_id)
                     ->where('status', RedPacketActivity::STATUS_ACTIVE)
                     ->where(function ($q) {
-                        $q->whereNull('end_at')->orWhere('end_at', '>=', now());
+                        $q->whereNull('end_at')->orWhere('end_at', '>=', date('Y-m-d H:i:s'));
                     })
                     ->first();
 
@@ -200,7 +200,7 @@ class RedPacketController
                     throw new \RuntimeException('活動已結束，無法完成領取');
                 }
 
-                $now = now()->toDateTimeString();
+                $now = date('Y-m-d H:i:s');
 
                 // 4. 標記機會已使用
                 $chance->is_used      = 1;
@@ -323,7 +323,7 @@ class RedPacketController
                 ->where('rpa.department_id', $player->department_id)
                 ->where('rpa.status', RedPacketActivity::STATUS_ACTIVE)
                 ->where(function ($q) {
-                    $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', now());
+                    $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', date('Y-m-d H:i:s'));
                 })
                 ->count('red_packet_chance.id');
 
@@ -454,7 +454,7 @@ class RedPacketController
             ? date('Y-m-d H:i:s', min(strtotime($activity->end_at), strtotime('+30 days')))
             : date('Y-m-d H:i:s', strtotime('+30 days'));
 
-        $now = now()->toDateTimeString();
+        $now = date('Y-m-d H:i:s');
 
         // 找有效的摸獎券活動（STATUS_ONGOING = 1，與 gk_admin 一致）
         $lotteryActivity = LotteryTicketActivity::where('department_id', $player->department_id)

@@ -164,7 +164,7 @@ class PlayerController
             ->where('rpa.department_id', $player->department_id)
             ->where('rpa.status', \app\model\RedPacketActivity::STATUS_ACTIVE)
             ->where(function ($q) {
-                $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', now());
+                $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', date('Y-m-d H:i:s'));
             })
             ->count('red_packet_chance.id');
 
