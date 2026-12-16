@@ -198,6 +198,16 @@ class RedPacketController
                     throw new \RuntimeException('此格子已被領取，請選擇其他格子');
                 }
 
+                // 3.5 chance/slot 已鎖定後重新驗證活動狀態
+                // 防止 endActivity() 在步驟 1 活動查詢返回後才完成，造成活動已結束仍可領取
+                // 不對 activity 加 lockForUpdate（避免所有並發 claim 序列化），只做新鮮度確認
+                $activityStillActive = RedPacketActivity::where('id', $activityId)
+                    ->where('status', RedPacketActivity::STATUS_ACTIVE)
+                    ->exists();
+                if (!$activityStillActive) {
+                    throw new \RuntimeException('活動已結束，無法完成領取');
+                }
+
                 $now = now()->toDateTimeString();
 
                 // 4. 標記機會已使用
@@ -319,9 +329,10 @@ class RedPacketController
             return [];
         }
 
+        // tradeno 以 slot->id 為基礎：每個 slot 只能被領取一次，天然唯一，避免 rand() 同秒碰撞
+        $tradeno      = 'rp_' . $slot->id;
         $beforeBalance = WalletService::getBalance($player->id);
         $afterBalance  = WalletService::add($player->id, $amount);
-        $tradeno      = date('YmdHis') . rand(10000, 99999);
         $remark       = "紅包牆活動「{$activity->name}」獎勵";
 
         $log = new PlayerMoneyEditLog();
