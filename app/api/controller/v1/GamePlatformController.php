@@ -14,6 +14,7 @@ use app\model\PlayerDisabledGame;
 use app\model\PlayerEnterGameRecord;
 use app\model\PlayerGamePlatform;
 use app\model\PlayerWalletTransfer;
+use app\model\StoreDisabledPlatform;
 use app\model\StoreSetting;
 use app\service\ClientMaintainService;
 use app\service\game\GameServiceFactory;
@@ -90,6 +91,9 @@ class GamePlatformController
 
         // 特殊处理：平台65为店家253专属（店家253玩家追加，其它玩家移除）
         $channelPlatformIds = $this->applySpecialStorePlatformFilter($player, $channelPlatformIds);
+
+        // 店家游戏厂商禁用开关：被店家禁用的平台不展示
+        $channelPlatformIds = array_values(array_diff($channelPlatformIds, $this->getStoreDisabledPlatformIds($player)));
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -299,6 +303,9 @@ class GamePlatformController
         // 特殊处理：平台65为店家253专属（店家253玩家追加，其它玩家移除）
         $channelPlatformIds = $this->applySpecialStorePlatformFilter($player, $channelPlatformIds);
 
+        // 店家游戏厂商禁用开关：被店家禁用的平台不展示
+        $channelPlatformIds = array_values(array_diff($channelPlatformIds, $this->getStoreDisabledPlatformIds($player)));
+
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
                 'electron_platforms' => [],
@@ -413,6 +420,9 @@ class GamePlatformController
 
         // 特殊处理：平台65为店家253专属（店家253玩家追加，其它玩家移除）
         $channelPlatformIds = $this->applySpecialStorePlatformFilter($player, $channelPlatformIds);
+
+        // 店家游戏厂商禁用开关：被店家禁用的平台不展示
+        $channelPlatformIds = array_values(array_diff($channelPlatformIds, $this->getStoreDisabledPlatformIds($player)));
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -1300,6 +1310,11 @@ class GamePlatformController
             return jsonFailResponse(trans('game_platform_not_enabled', [], 'message'));
         }
 
+        // 店家游戏厂商禁用开关：被店家禁用的平台不可进入
+        if (in_array((int)$game->platform_id, $this->getStoreDisabledPlatformIds($player), false)) {
+            return jsonFailResponse(trans('game_platform_not_enabled', [], 'message'));
+        }
+
         try {
             $lang = locale() ?? 'zh_TW';
             $lang = Str::replace('_', '-', $lang);
@@ -1370,6 +1385,9 @@ class GamePlatformController
 
         // 特殊处理：平台65为店家253专属（店家253玩家追加，其它玩家移除）
         $channelPlatformIds = $this->applySpecialStorePlatformFilter($player, $channelPlatformIds);
+
+        // 店家游戏厂商禁用开关：被店家禁用的平台不展示
+        $channelPlatformIds = array_values(array_diff($channelPlatformIds, $this->getStoreDisabledPlatformIds($player)));
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', ['list' => []]);
@@ -1475,5 +1493,28 @@ class GamePlatformController
         }
 
         return array_values(array_diff($platformIds, [self::SPECIAL_STORE_PLATFORM_ID]));
+    }
+
+    /**
+     * 获取店家禁用的游戏平台ID列表（游戏厂商禁用开关）
+     *
+     * 店家在后台「店家管理 - 游戏厂商禁用」里禁用的平台（store_disabled_platform
+     * status=1），该店家玩家的平台/游戏列表不展示、也不可进入。
+     *
+     * @param \app\model\Player $player
+     * @return array
+     */
+    protected function getStoreDisabledPlatformIds($player): array
+    {
+        $storeAdminId = (int)($player->store_admin_id ?? 0);
+        if ($storeAdminId <= 0) {
+            return [];
+        }
+
+        return StoreDisabledPlatform::query()
+            ->where('store_admin_id', $storeAdminId)
+            ->where('status', 1)
+            ->pluck('platform_id')
+            ->toArray();
     }
 }
