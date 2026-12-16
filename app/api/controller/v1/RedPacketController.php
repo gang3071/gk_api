@@ -123,8 +123,9 @@ class RedPacketController
 
         if (!$activity) {
             return jsonSuccessResponse('success', [
-                'available_chances' => 0,
-                'activity'          => null,
+                'has_active_activity' => false,
+                'available_chances'   => 0,
+                'activity'            => null,
             ]);
         }
 
@@ -135,8 +136,9 @@ class RedPacketController
             ->count();
 
         return jsonSuccessResponse('success', [
-            'available_chances' => $available,
-            'activity'          => [
+            'has_active_activity' => true,
+            'available_chances'   => $available,
+            'activity'            => [
                 'id'               => $activity->id,
                 'name'             => $activity->name,
                 'banner_url'       => $activity->banner_url ?? '',
