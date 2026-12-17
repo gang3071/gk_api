@@ -1,10 +1,12 @@
 <?php
 
+declare(strict_types=1);
+
 use Phinx\Migration\AbstractMigration;
 
-class AddMaxPendingChancesToRedPacketActivity extends AbstractMigration
+final class AddMaxPendingChancesToRedPacketActivity extends AbstractMigration
 {
-    public function change(): void
+    public function up(): void
     {
         $table = $this->table($this->getTable('red_packet_activity'));
         if ($table->exists() && !$table->hasColumn('max_pending_chances')) {
@@ -14,6 +16,14 @@ class AddMaxPendingChancesToRedPacketActivity extends AbstractMigration
                 'comment' => '玩家未使用次數上限（0=不限制）',
                 'after'   => 'wager_per_chance',
             ])->save();
+        }
+    }
+
+    public function down(): void
+    {
+        $table = $this->table($this->getTable('red_packet_activity'));
+        if ($table->exists() && $table->hasColumn('max_pending_chances')) {
+            $table->removeColumn('max_pending_chances')->save();
         }
     }
 }
