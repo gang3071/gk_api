@@ -436,6 +436,12 @@ class RedPacketController
     {
         $amount = floatval($slot->prize_value);
         if ($amount <= 0) {
+            Log::warning('[RedPacket] 餘額獎勵 prize_value 為 0，跳過發放（請檢查 slot 資料）', [
+                'slot_id'    => $slot->id,
+                'slot_index' => $slot->slot_index,
+                'player_id'  => $player->id,
+                'prize_name' => $slot->prize_name,
+            ]);
             return [];
         }
 
@@ -483,6 +489,12 @@ class RedPacketController
     {
         $points = floatval($slot->prize_value);
         if ($points <= 0) {
+            Log::warning('[RedPacket] 積分獎勵 prize_value 為 0，跳過發放（請檢查 slot 資料）', [
+                'slot_id'    => $slot->id,
+                'slot_index' => $slot->slot_index,
+                'player_id'  => $player->id,
+                'prize_name' => $slot->prize_name,
+            ]);
             return [];
         }
 
