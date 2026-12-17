@@ -8,7 +8,7 @@ final class AddMaxPendingChancesToRedPacketActivity extends AbstractMigration
 {
     public function up(): void
     {
-        $table = $this->table($this->getTable('red_packet_activity'));
+        $table = $this->table('red_packet_activity');
         if ($table->exists() && !$table->hasColumn('max_pending_chances')) {
             $table->addColumn('max_pending_chances', 'integer', [
                 'signed'  => false,
@@ -21,7 +21,7 @@ final class AddMaxPendingChancesToRedPacketActivity extends AbstractMigration
 
     public function down(): void
     {
-        $table = $this->table($this->getTable('red_packet_activity'));
+        $table = $this->table('red_packet_activity');
         if ($table->exists() && $table->hasColumn('max_pending_chances')) {
             $table->removeColumn('max_pending_chances')->save();
         }
