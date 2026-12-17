@@ -10,7 +10,7 @@ class AddMaxPendingChancesToRedPacketActivity extends AbstractMigration
         if ($table->exists() && !$table->hasColumn('max_pending_chances')) {
             $table->addColumn('max_pending_chances', 'integer', [
                 'signed'  => false,
-                'default' => 0,
+                'default' => 5,
                 'comment' => '玩家未使用次數上限（0=不限制）',
                 'after'   => 'wager_per_chance',
             ])->save();
