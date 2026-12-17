@@ -36,12 +36,6 @@ class GamePlatformController
     /** 排除  */
     protected $noNeedSign = ['walletTransferIN', 'enterGame'];
 
-    /** 特殊店家ID：平台65为该店家专属（只有该店家玩家可见/可进） */
-    protected const SPECIAL_STORE_ID = 253;
-
-    /** 特殊店家专属的游戏平台ID */
-    protected const SPECIAL_STORE_PLATFORM_ID = 65;
-    
     #[RateLimiter(limit: 5)]
     /**
      * 游戏平台
@@ -53,8 +47,7 @@ class GamePlatformController
     {
         $player = checkPlayer();
 
-        // 特殊店家（平台65专属）玩家不受渠道 game_platform 配置限制
-        if (empty($player->channel->game_platform) && !$this->isSpecialStorePlayer($player)) {
+        if (empty($player->channel->game_platform)) {
             return jsonFailResponse(trans('platform_no_permission', [], 'message'));
         }
 
@@ -86,10 +79,7 @@ class GamePlatformController
             return jsonFailResponse(trans('platform_no_permission', [], 'message'));
         }
         // 获取渠道开启的游戏平台ID列表
-        $channelPlatformIds = json_decode($player->channel->game_platform, true) ?: [];
-
-        // 特殊处理：平台65为店家253专属（店家253玩家追加，其它玩家移除）
-        $channelPlatformIds = $this->applySpecialStorePlatformFilter($player, $channelPlatformIds);
+        $channelPlatformIds = json_decode($player->channel->game_platform, true);
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -288,16 +278,12 @@ class GamePlatformController
     public function getPlatformList(Request $request): Response
     {
         $player = checkPlayer();
-        // 特殊店家（平台65专属）玩家不受渠道 game_platform 配置限制
-        if (empty($player->channel->game_platform) && !$this->isSpecialStorePlayer($player)) {
+        if (empty($player->channel->game_platform)) {
             return jsonFailResponse(trans('platform_no_permission', [], 'message'));
         }
 
         // 获取渠道开启的游戏平台ID列表
-        $channelPlatformIds = json_decode($player->channel->game_platform, true) ?: [];
-
-        // 特殊处理：平台65为店家253专属（店家253玩家追加，其它玩家移除）
-        $channelPlatformIds = $this->applySpecialStorePlatformFilter($player, $channelPlatformIds);
+        $channelPlatformIds = json_decode($player->channel->game_platform, true);
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -382,8 +368,7 @@ class GamePlatformController
             return jsonFailResponse(trans('platform_no_permission', [], 'message'));
         }
 
-        // 特殊店家（平台65专属）玩家不受渠道 game_platform 配置限制
-        if (empty($player->channel->game_platform) && !$this->isSpecialStorePlayer($player)) {
+        if (empty($player->channel->game_platform)) {
             return jsonFailResponse(trans('platform_no_permission', [], 'message'));
         }
 
@@ -409,10 +394,7 @@ class GamePlatformController
         $data['size'] = $data['size'] ?? 20;
 
         // 获取渠道开启的游戏平台ID列表
-        $channelPlatformIds = json_decode($player->channel->game_platform, true) ?: [];
-
-        // 特殊处理：平台65为店家253专属（店家253玩家追加，其它玩家移除）
-        $channelPlatformIds = $this->applySpecialStorePlatformFilter($player, $channelPlatformIds);
+        $channelPlatformIds = json_decode($player->channel->game_platform, true);
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', [
@@ -1284,19 +1266,8 @@ class GamePlatformController
         if ($game->gamePlatform->status == 0) {
             return jsonFailResponse(trans('game_platform_has_disable', [], 'message'));
         }
-        // 特殊处理：平台65为店家253专属
-        // - 非店家253玩家不可进入平台65（即使渠道已开启）
-        // - 店家253玩家进入平台65不校验渠道配置（强制放行）
-        $isSpecialPlatform = (int)$game->platform_id === self::SPECIAL_STORE_PLATFORM_ID;
-        if ($isSpecialPlatform && !$this->isSpecialStorePlayer($player)) {
-            return jsonFailResponse(trans('game_platform_not_enabled', [], 'message'));
-        }
-
-        $channelEnabled = $isSpecialPlatform
-            || (!empty($player->channel->game_platform) && in_array($game->platform_id,
-                json_decode($player->channel->game_platform)));
-
-        if (!$channelEnabled || $player->status_game_platform == 0) {
+        if (empty($player->channel->game_platform) || !in_array($game->platform_id,
+                json_decode($player->channel->game_platform)) || $player->status_game_platform == 0) {
             return jsonFailResponse(trans('game_platform_not_enabled', [], 'message'));
         }
 
@@ -1350,8 +1321,7 @@ class GamePlatformController
         $player = checkPlayer();
 
         // 检查玩家是否有电子游戏权限
-        // 特殊店家（平台65专属）玩家不受渠道 game_platform 配置限制
-        if ((empty($player->channel->game_platform) && !$this->isSpecialStorePlayer($player)) || $player->status_game_platform == 0) {
+        if (empty($player->channel->game_platform) || $player->status_game_platform == 0) {
             return jsonSuccessResponse('success', ['list' => []]);
         }
 
@@ -1366,10 +1336,7 @@ class GamePlatformController
         }
 
         // 获取渠道开启的游戏平台ID列表
-        $channelPlatformIds = json_decode($player->channel->game_platform, true) ?: [];
-
-        // 特殊处理：平台65为店家253专属（店家253玩家追加，其它玩家移除）
-        $channelPlatformIds = $this->applySpecialStorePlatformFilter($player, $channelPlatformIds);
+        $channelPlatformIds = json_decode($player->channel->game_platform, true);
 
         if (empty($channelPlatformIds)) {
             return jsonSuccessResponse('success', ['list' => []]);
@@ -1442,38 +1409,5 @@ class GamePlatformController
         }
 
         return jsonSuccessResponse('success', ['list' => $gameData]);
-    }
-
-    /**
-     * 是否为特殊店家（平台65专属店家）的玩家
-     * @param \app\model\Player $player
-     * @return bool
-     */
-    protected function isSpecialStorePlayer($player): bool
-    {
-        return (int)($player->store_admin_id ?? 0) === self::SPECIAL_STORE_ID;
-    }
-
-    /**
-     * 特殊店家可见平台过滤：平台65为店家253专属
-     *
-     * - 店家253（SPECIAL_STORE_ID）玩家：array_merge 追加平台65（渠道未开启
-     *   也显示），原有渠道平台照常显示（玩家被禁用的平台账号仍由外层
-     *   array_diff 排除）
-     * - 其它玩家：array_diff 移除平台65及其游戏（即使渠道已开启也不显示）
-     *
-     * @param \app\model\Player $player
-     * @param array $platformIds 渠道开启的游戏平台ID列表
-     * @return array
-     */
-    protected function applySpecialStorePlatformFilter($player, array $platformIds): array
-    {
-        if ($this->isSpecialStorePlayer($player)) {
-            return in_array(self::SPECIAL_STORE_PLATFORM_ID, $platformIds, false)
-                ? $platformIds
-                : array_merge($platformIds, [self::SPECIAL_STORE_PLATFORM_ID]);
-        }
-
-        return array_values(array_diff($platformIds, [self::SPECIAL_STORE_PLATFORM_ID]));
     }
 }
