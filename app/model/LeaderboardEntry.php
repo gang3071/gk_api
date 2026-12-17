@@ -15,7 +15,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property float score 分數（遊戲量，元）
  * @property float prize_amount 可領獎勵金額（元；沒獎=0）
  * @property int grant_status 發放狀態：0=未發放 1=已領取 2=待領取
- * @property string granted_at 發放時間
+ * @property string granted_at 領取時間（玩家領取入帳時間）
+ * @property string grant_time 發放時間（建立待領取通知時間；與 grant_way/grant_admin_id/grant_ip 同時寫入）
  * @property string created_at 建立時間
  * @property string updated_at 更新時間
  *
