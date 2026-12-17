@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property string $description
  * @property string $banner_url
  * @property float  $wager_per_chance
+ * @property int    $max_pending_chances  玩家未使用次數上限（0=不限制）
  * @property int    $total_slots
  * @property int    $claimed_count
  * @property int    $chance_issued_count
