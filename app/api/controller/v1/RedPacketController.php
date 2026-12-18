@@ -62,7 +62,10 @@ class RedPacketController
                 ];
                 if ($slot->status === RedPacketSlot::STATUS_CLAIMED) {
                     $data['prize_type']  = $slot->prize_type;
-                    $data['prize_value'] = $slot->prize_value;
+                    // 摸奖券为张数，返回时去掉小数点只保留整数
+                    $data['prize_value'] = $slot->prize_type === RedPacketSlot::PRIZE_LOTTERY_TICKET
+                        ? intval($slot->prize_value)
+                        : $slot->prize_value;
                     $data['prize_name']  = $slot->prize_name;
                     $data['prize_image'] = $slot->prize_image;
                     $data['is_mine']     = intval($slot->claimed_player_id) === $player->id;
