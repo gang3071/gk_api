@@ -3,6 +3,7 @@
 namespace app\model;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * 紅包格子
@@ -31,4 +32,12 @@ class RedPacketSlot extends Model
     const PRIZE_LOTTERY_TICKET = 'lottery_ticket';
     const PRIZE_PHYSICAL       = 'physical';
     const PRIZE_EMPTY          = 'empty';
+
+    /**
+     * 中獎玩家（claimed_player_id）
+     */
+    public function player(): BelongsTo
+    {
+        return $this->belongsTo(Player::class, 'claimed_player_id', 'id');
+    }
 }

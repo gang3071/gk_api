@@ -62,7 +62,8 @@ class RedPacketController
                 ];
                 if ($slot->status === RedPacketSlot::STATUS_CLAIMED) {
                     $data['prize_type']  = $slot->prize_type;
-                    $data['prize_value'] = $slot->prize_value;
+                    // 摸奖券为张数，返回时去掉小数点只保留整数
+                    $data['prize_value'] = intval($slot->prize_value);
                     $data['prize_name']  = $slot->prize_name;
                     $data['prize_image'] = $slot->prize_image;
                     $data['is_mine']     = intval($slot->claimed_player_id) === $player->id;
@@ -324,6 +325,79 @@ class RedPacketController
             ]);
             return jsonFailResponse('系統繁忙，請稍後再試', [], 500);
         }
+    }
+
+    /**
+     * 紅包牆中獎記錄（按活動期數查詢）
+     *
+     * 根據傳入 activity_id 顯示該期所有已開出的獎品，每筆包含：
+     * 中獎用戶名稱、所屬店家、中獎的獎品、數量
+     *
+     * @param Request $request
+     * @return Response
+     * @throws PlayerCheckException
+     */
+    public function winningRecords(Request $request): Response
+    {
+        $player     = checkPlayer();
+        $activityId = intval($request->input('activity_id', 0));
+        $page       = max(1, intval($request->input('page', 1)));
+        $size       = min(max(1, intval($request->input('size', 20))), 100);
+
+        if ($activityId <= 0) {
+            return jsonFailResponse('缺少必要參數', [], 400);
+        }
+
+        // 活動必須屬於玩家所在渠道；withTrashed 讓已結束/已刪除的期數仍可回看中獎記錄
+        $activity = RedPacketActivity::withTrashed()
+            ->where('id', $activityId)
+            ->where('department_id', $player->department_id)
+            ->first(['id', 'name', 'department_id', 'start_at', 'end_at', 'status']);
+
+        if (!$activity) {
+            return jsonFailResponse('活動不存在', [], 404);
+        }
+
+        // 僅取已開出（claimed）且有實際獎品的格子（空红包不算中奖），按開獎時間倒序（新中獎在前）
+        $query = RedPacketSlot::query()
+            ->where('activity_id', $activityId)
+            ->where('status', RedPacketSlot::STATUS_CLAIMED)
+            ->whereNotNull('claimed_player_id')
+            ->where('prize_type', '!=', RedPacketSlot::PRIZE_EMPTY)
+            ->with(['player:id,name,store_admin_id', 'player.storeAdmin:id,nickname']);
+
+        $total = (clone $query)->count();
+
+        $slots = $query
+            ->orderBy('claimed_at', 'desc')
+            ->orderBy('id', 'desc')
+            ->forPage($page, $size)
+            ->get();
+
+        $list = [];
+        /** @var RedPacketSlot $slot */
+        foreach ($slots as $slot) {
+            $list[] = [
+                'id'           => $slot->id,
+                'slot_index'   => $slot->slot_index,
+                'player_name'  => $slot->player?->name ?? '',                  // 中獎用戶名稱
+                'store_name'   => $slot->player?->storeAdmin?->nickname ?? '', // 所屬店家
+                'prize_type'   => $slot->prize_type,
+                'prize_name'   => $slot->prize_name,                           // 中獎的獎品
+                'prize_value'  => intval($slot->prize_value),                  // 數量（lottery_ticket=張數, balance=元, points=分）
+                'prize_image'  => $slot->prize_image,
+                'claimed_at'   => $slot->claimed_at,
+            ];
+        }
+
+        return jsonSuccessResponse('success', [
+            'activity_id'   => $activity->id,
+            'activity_name' => $activity->name,
+            'records'       => $list,
+            'total'         => $total,
+            'page'          => $page,
+            'size'          => $size,
+        ]);
     }
 
     // ── 私有方法 ──────────────────────────────────────────────────────────────
