@@ -363,7 +363,7 @@ class RedPacketController
             ->where('activity_id', $activityId)
             ->where('status', RedPacketSlot::STATUS_CLAIMED)
             ->whereNotNull('claimed_player_id')
-            ->where('prize_type', '!=', RedPacketSlot::PRIZE_EMPTY)
+//            ->where('prize_type', '!=', RedPacketSlot::PRIZE_EMPTY)
             ->with(['player:id,name,store_admin_id', 'player.storeAdmin:id,nickname']);
 
         $total = (clone $query)->count();
