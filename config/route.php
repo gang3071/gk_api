@@ -326,6 +326,8 @@ Route::group('/api', function () {
         Route::post('/red-packet/available-chances', [\app\api\controller\v1\RedPacketController::class, 'availableChances']);
         // 玩家選包（領取格子）
         Route::post('/red-packet/claim', [\app\api\controller\v1\RedPacketController::class, 'claim']);
+        // 中獎記錄（按活動期數查詢）
+        Route::post('/red-packet/winning-records', [\app\api\controller\v1\RedPacketController::class, 'winningRecords']);
 
         // ========== 摸奖券系统 ==========
         // 获取当前活动（含详情、奖品、进度）
