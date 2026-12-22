@@ -810,6 +810,7 @@ class PromoterController
                 PlayerDeliveryRecord::TYPE_PRESENT_IN,
                 PlayerDeliveryRecord::TYPE_MACHINE_DOWN,
                 PlayerDeliveryRecord::TYPE_ACTIVITY_BONUS,
+                PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD,
                 PlayerDeliveryRecord::TYPE_REGISTER_PRESENT,
                 PlayerDeliveryRecord::TYPE_PROFIT,
                 PlayerDeliveryRecord::TYPE_LOTTERY,
@@ -892,6 +893,9 @@ class PromoterController
                         break;
                     case PlayerDeliveryRecord::TYPE_ACTIVITY_BONUS:
                         $item->target = trans('target.activity_bonus', [], 'message');
+                        break;
+                    case PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD:
+                        $item->target = trans('target.red_packet_reward', [], 'message');
                         break;
                     case PlayerDeliveryRecord::TYPE_REGISTER_PRESENT:
                         $item->target = trans('target.register_present', [], 'message');
@@ -1155,6 +1159,9 @@ class PromoterController
                         break;
                     case PlayerDeliveryRecord::TYPE_ACTIVITY_BONUS:
                         $item->target = trans('target.activity_bonus', [], 'message');
+                        break;
+                    case PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD:
+                        $item->target = trans('target.red_packet_reward', [], 'message');
                         break;
                     case PlayerDeliveryRecord::TYPE_REGISTER_PRESENT:
                         $item->target = trans('target.register_present', [], 'message');

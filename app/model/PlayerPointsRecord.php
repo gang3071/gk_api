@@ -93,6 +93,7 @@ class PlayerPointsRecord extends Model
     const TYPE_TRANSFER_IN = 12;     // 积分转赠（收入）
     const TYPE_PROMOTE_POINTS = 14;  // 推广积分（上级收入）
     const TYPE_PROMOTE_DEDUCT = 15;  // 推广积分抽成（下级扣除）
+    const TYPE_RED_PACKET = 16;     // 紅包牆積分獎勵
 
     // 来源常量
     const SOURCE_BETTING_SUMMARY = 'betting_summary'; // 打码汇总
@@ -103,6 +104,7 @@ class PlayerPointsRecord extends Model
     const SOURCE_REFUND = 'refund';                   // 退款
     const SOURCE_TRANSFER = 'transfer';               // 转赠
     const SOURCE_PROMOTE_POINTS = 'children_points';  // 推广积分
+    const SOURCE_RED_PACKET = 'red_packet';           // 紅包牆
 
     // 汇总周期常量
     const PERIOD_DAILY = 'daily';      // 每日

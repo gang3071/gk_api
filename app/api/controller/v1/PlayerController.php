@@ -156,6 +156,18 @@ class PlayerController
             $storeName = $player->storeAdmin->nickname ?? $player->storeAdmin->username ?? '';
         }
 
+        // 玩家在所有進行中活動的可用紅包機會總數
+        $availableRedPacketChances = \app\model\RedPacketChance::query()
+            ->join('red_packet_activity as rpa', 'red_packet_chance.activity_id', '=', 'rpa.id')
+            ->where('red_packet_chance.player_id', $player->id)
+            ->where('red_packet_chance.is_used', 0)
+            ->where('rpa.department_id', $player->department_id)
+            ->where('rpa.status', \app\model\RedPacketActivity::STATUS_ACTIVE)
+            ->where(function ($q) {
+                $q->whereNull('rpa.end_at')->orWhere('rpa.end_at', '>=', date('Y-m-d H:i:s'));
+            })
+            ->count('red_packet_chance.id');
+
         // 计算有效摸奖券数量（实时查询，确保数据准确）
         // ✅ 去除缓存：活动状态变更时无法及时失效缓存，导致数据不准确
         // ✅ 去除expired_at约束：活动状态已经足够判断有效性，且expired_at可能为NULL
@@ -414,6 +426,7 @@ class PlayerController
             'available_points' => (int)\app\model\PlayerPoints::getOrCreate($player->id, $player->department_id)->available_points, // 用户可用积分
             'daily_login_bonus' => $dailyLoginBonus, // 当前 VIP 等级每日登录奖励金额（0=无奖励，未满足昨日打码量时返回 0）
             'is_daily_login_bonus_received' => $isDailyLoginBonusReceived, // 今日是否已领取
+            'available_red_packet_chances' => $availableRedPacketChances, // 當前可用紅包選包機會總數
         ]);
     }
 
@@ -1705,6 +1718,14 @@ class PlayerController
                 case PlayerDeliveryRecord::TYPE_ACTIVITY_BONUS:
                     $item['source'] = trans('source.system', [], 'message');
                     $item['target'] = trans('target.activity_bonus', [], 'message');
+                    break;
+                case PlayerDeliveryRecord::TYPE_LOTTERY_TICKET_REWARD:
+                    $item['source'] = trans('source.system', [], 'message');
+                    $item['target'] = trans('target.lottery_ticket_reward', [], 'message');
+                    break;
+                case PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD:
+                    $item['source'] = trans('source.system', [], 'message');
+                    $item['target'] = trans('target.red_packet_reward', [], 'message');
                     break;
                 case PlayerDeliveryRecord::TYPE_REGISTER_PRESENT:
                     $item['source'] = trans('source.system', [], 'message');
@@ -4704,6 +4725,7 @@ class PlayerController
             ->where('player_id', $player->id)
             ->whereIn('type', [
                 PlayerDeliveryRecord::TYPE_LOTTERY_TICKET_REWARD,
+                PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD,
                 PlayerDeliveryRecord::TYPE_VIP_UPGRADE_BONUS,
                 PlayerDeliveryRecord::TYPE_BIRTHDAY_BONUS,
                 PlayerDeliveryRecord::TYPE_REVERSE_WATER_POOL,
@@ -4771,6 +4793,7 @@ class PlayerController
         foreach ($records as $record) {
             $typeName = match ($record->type) {
                 PlayerDeliveryRecord::TYPE_LOTTERY_TICKET_REWARD => trans('lottery_ticket_reward', [], 'message'),
+                PlayerDeliveryRecord::TYPE_RED_PACKET_REWARD => trans('red_packet_reward', [], 'message'),
                 PlayerDeliveryRecord::TYPE_VIP_UPGRADE_BONUS => trans('vip_upgrade_bonus', [], 'message'),
                 PlayerDeliveryRecord::TYPE_BIRTHDAY_BONUS => trans('vip_birthday_bonus', [], 'message'),
                 PlayerDeliveryRecord::TYPE_REVERSE_WATER_POOL => trans('reverse_water_pool', [], 'message'),
