@@ -464,7 +464,8 @@ class IndexController
     }
 
     /**
-     * 登录成功后将当前玩家ID写入设备记录（登录挤号：同时清掉该玩家占用的其他设备）
+     * 登录成功后将当前玩家ID写入设备记录（登录挤号：清掉该玩家同类型的其他设备）
+     * 储值机与游戏机允许同时登录，故只挤同 device_type 的旧设备
      * 仅当请求头携带 DeviceCpuID 时执行，失败不影响登录流程
      */
     private function recordDeviceCurrentPlayer(int $playerId): void
@@ -475,10 +476,16 @@ class IndexController
         }
 
         try {
-            Db::transaction(function () use ($deviceCpuId, $playerId) {
-                // 挤号：清掉该玩家占用的其他设备，避免同一玩家同时挂在多台设备上
+            $device = AdminDevice::query()->where('device_no', $deviceCpuId)->first();
+            if (empty($device)) {
+                return;
+            }
+
+            Db::transaction(function () use ($deviceCpuId, $playerId, $device) {
+                // 挤号：只清同类型设备（游戏机/储值机各自独立挤号），避免同一玩家同类型双挂
                 AdminDevice::query()
                     ->where('current_player_id', $playerId)
+                    ->where('device_type', $device->device_type)
                     ->where('device_no', '!=', $deviceCpuId)
                     ->update(['current_player_id' => 0]);
 
