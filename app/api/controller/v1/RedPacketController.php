@@ -261,16 +261,16 @@ class RedPacketController
             // 積分獎勵：推 WebSocket 彈窗
             if ($slot->prize_type === RedPacketSlot::PRIZE_POINTS && !empty($rewardResult['points_added'])) {
                 try {
-                    sendSocketMessage('player-' . $player->id, [
-                        'msg_type'         => 'player_points',
-                        'player_id'        => $player->id,
-                        'source'           => PlayerPointsRecord::SOURCE_RED_PACKET,
-                        'points'           => $rewardResult['points_added'],
-                        'available_points' => $rewardResult['available_points'],
-                        'total_points'     => $rewardResult['total_points'],
-                        'remark'           => '紅包牆積分獎勵',
-                        'timestamp'        => time(),
-                    ]);
+//                    sendSocketMessage('player-' . $player->id, [
+//                        'msg_type'         => 'player_points',
+//                        'player_id'        => $player->id,
+//                        'source'           => PlayerPointsRecord::SOURCE_RED_PACKET,
+//                        'points'           => $rewardResult['points_added'],
+//                        'available_points' => $rewardResult['available_points'],
+//                        'total_points'     => $rewardResult['total_points'],
+//                        'remark'           => '紅包牆積分獎勵',
+//                        'timestamp'        => time(),
+//                    ]);
                 } catch (Throwable $e) {
                     Log::warning('[RedPacket] WebSocket 推送積分彈窗失敗', [
                         'player_id' => $player->id,
