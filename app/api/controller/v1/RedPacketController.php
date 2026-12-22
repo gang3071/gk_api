@@ -12,6 +12,7 @@ use app\model\PlayerPointsRecord;
 use app\model\RedPacketActivity;
 use app\model\RedPacketChance;
 use app\model\RedPacketSlot;
+use app\service\LotteryTicketWagerScopeService;
 use app\service\PlayerPointsService;
 use app\service\WalletService;
 use support\Db;
@@ -614,6 +615,21 @@ class RedPacketController
         }
 
         $activityId = $lotteryActivity->id;
+
+        // 【打碼範圍】參與門店校驗（摸獎券方案 §4-A8 最小增量）：
+        // 僅當該摸獎券活動顯式配置了 department範圍時才生效；未配置 scope 時本段為無操作，
+        // 後續發號/落庫路徑與原行為逐行等價（紅包牆已測試完成，既有邏輯不動）。
+        // 非打碼來源的發券只受「參與門店」約束，不受「打碼來源」約束（方案 §9-Q11）。
+        $wagerScope = LotteryTicketWagerScopeService::getScope($activityId);
+        if (!empty($wagerScope['department'])
+            && !in_array((int)$player->store_admin_id, $wagerScope['department'], true)) {
+            Log::warning('[RedPacket] 摸獎券活動參與門店不含玩家所屬門店，不發放摸獎券', [
+                'activity_id'    => $activityId,
+                'player_id'      => $player->id,
+                'store_admin_id' => (int)$player->store_admin_id,
+            ]);
+            return ['tickets_issued' => 0];
+        }
 
         // 使用與 gk_admin 相同的 Redis 計數器，原子分配序號範圍
         $redisKey   = "lottery_activity:{$activityId}:ticket_sequence";
