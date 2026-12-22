@@ -32,6 +32,12 @@ class LotteryTicketController
         // 获取当前活动
         $activity = self::getSmartActivity($player->department_id, true);
 
+        // ⭐ 门店范围过滤：活动对玩家门店不可见时，也不能拿它当「上期活动」的 ID 边界，
+        //   否则会把玩家本该看得到的上期活动一起挡掉
+        if ($activity && ! self::isStoreInActivityScope($activity, $player)) {
+            $activity = null;
+        }
+
         // ---------------------------------------- 上期活動 ----------------------------------------
         if ($getPrevious) {
             // 查询上期活动：比当前活动 ID 小的、最新的已结束活动
@@ -55,7 +61,32 @@ class LotteryTicketController
             ]);
         }
 
+        // ⭐ 门店范围过滤：玩家门店不在活动「参与门店」范围内 → 不返回该活动
+        if (! self::isStoreInActivityScope($activity, $player)) {
+            return apiFailResponse('success', [
+                'has_activity' => false,
+                'activity' => null
+            ]);
+        }
+
         return self::buildActivityResponse($activity, $player);
+    }
+
+    /**
+     * 玩家所在门店是否落在活动的「参与门店」打码范围内
+     *
+     * 口径与发券链路一致（\app\service\LotteryTicketWagerScopeService::isStoreVisible）：
+     * - scope 未配置 → 全部门店可见（存量活动零变化）
+     * - 配置了 department 范围 → 玩家 store_admin_id 必须命中
+     * - 只看「参与门店」维度；打码来源不影响活动可见性
+     * - 读取异常按「可见」处理（失败安全）
+     */
+    private static function isStoreInActivityScope(LotteryTicketActivity $activity, $player): bool
+    {
+        return \app\service\LotteryTicketWagerScopeService::isStoreVisible(
+            (int) $activity->id,
+            $player->store_admin_id !== null ? (int) $player->store_admin_id : null
+        );
     }
 
     /**
@@ -438,6 +469,12 @@ class LotteryTicketController
             ->first();
 
         if (!$activity) {
+            return apiFailResponse('活动不存在或无权访问');
+        }
+
+        // ⭐ 门店范围过滤：活动对玩家门店不可见时，打码进度同样不可见，
+        //   否则会出现「说没活动却显示进度」的矛盾
+        if (! self::isStoreInActivityScope($activity, $player)) {
             return apiFailResponse('活动不存在或无权访问');
         }
 

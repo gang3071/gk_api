@@ -155,4 +155,40 @@ class LotteryTicketWagerScopeService
 
         return false;
     }
+
+    /**
+     * 门店是否可见该活动（用于玩家端展示与打码进度查询）
+     *
+     * 口径与发券链路一致：
+     * - scope 未配置（无记录）→ 全部门店可见，存量活动零变化
+     * - 配置了 department 范围 → 玩家 store_admin_id 必须命中
+     * - **只看「参与门店」维度**；打码来源（machine_category / game_platform）
+     *   只决定哪些打码计入门槛，不影响活动是否展示给玩家
+     *
+     * 失败安全：读取异常按「可见」处理，宁可多显示也不要让玩家看不到本该参与的活动。
+     *
+     * @param int $activityId
+     * @param int|null $storeAdminId 玩家的 player.store_admin_id（门店 = admin_users.id, type=4）
+     * @return bool
+     */
+    public static function isStoreVisible(int $activityId, ?int $storeAdminId): bool
+    {
+        try {
+            $scope = self::getScope($activityId);
+        } catch (\Throwable $e) {
+            Log::warning('[摸奖券] 读取打码范围失败，本次活动按可见处理', [
+                'activity_id'     => $activityId,
+                'store_admin_id'  => $storeAdminId,
+                'error'           => $e->getMessage(),
+            ]);
+            return true;
+        }
+
+        $storeScope = is_array($scope) ? ($scope['department'] ?? []) : [];
+        if (empty($storeScope)) {
+            return true;
+        }
+
+        return in_array((int) $storeAdminId, array_map('intval', $storeScope), true);
+    }
 }

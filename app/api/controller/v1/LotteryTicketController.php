@@ -59,6 +59,11 @@ class LotteryTicketController
             // 1. 先获取当前活动（智能优先级）
             $currentActivity = $this->getSmartActivity($player->department_id, true); // 跳过已结束的活动
 
+            // ⭐ 门店范围过滤：不在活动「参与门店」内的玩家，活动视为不存在
+            if ($currentActivity && !$this->isStoreInActivityScope($currentActivity, $player)) {
+                $currentActivity = null;
+            }
+
             // 2. 查询上期活动：比当前活动ID小的、最新的已结束活动
             $query = LotteryTicketActivity::query()
                 ->where('department_id', $player->department_id)
@@ -80,6 +85,15 @@ class LotteryTicketController
                 ]);
             }
 
+            // ⭐ 门店范围过滤
+            if (!$this->isStoreInActivityScope($activity, $player)) {
+                return jsonSuccessResponse('success', [
+                    'has_activity' => false,
+                    'activity' => null,
+                    'message' => '暂无上期活动'
+                ]);
+            }
+
             return $this->buildActivityResponse($activity, $player);
         }
 
@@ -93,8 +107,39 @@ class LotteryTicketController
             ]);
         }
 
+        // ⭐ 门店范围过滤：玩家门店不在活动「参与门店」范围内 → 不返回该活动
+        if (!$this->isStoreInActivityScope($activity, $player)) {
+            return jsonSuccessResponse('success', [
+                'has_activity' => false,
+                'activity' => null
+            ]);
+        }
+
         // 构建活动响应数据
         return $this->buildActivityResponse($activity, $player);
+    }
+
+    /**
+     * 玩家所在门店是否落在活动的「参与门店」打码范围内
+     *
+     * 口径（与发券链路一致，见 \app\service\LotteryTicketWagerScopeService::isInScope）：
+     * - scope 未配置（无记录）→ 视为全部门店可见，保持存量活动零变化
+     * - 配置了 department 范围 → 玩家 store_admin_id 必须命中，否则该活动对玩家不可见
+     * - 只看「参与门店」维度；打码来源（machine_category / game_platform）只决定哪些打码计入门槛，
+     *   不影响活动本身是否展示给玩家
+     *
+     * 失败安全：读取 scope 异常时按「可见」处理，宁可多显示也不要让玩家看不到本该参与的活动。
+     *
+     * @param LotteryTicketActivity $activity
+     * @param $player
+     * @return bool
+     */
+    private function isStoreInActivityScope(LotteryTicketActivity $activity, $player): bool
+    {
+        return \app\service\LotteryTicketWagerScopeService::isStoreVisible(
+            (int) $activity->id,
+            $player->store_admin_id !== null ? (int) $player->store_admin_id : null
+        );
     }
 
     /**
@@ -804,6 +849,12 @@ class LotteryTicketController
             ->first();
 
         if (!$activity) {
+            return jsonFailResponse(trans('lottery_activity_not_found', [], 'message'));
+        }
+
+        // ⭐ 门店范围过滤：活动对玩家门店不可见时，打码进度同样不可见，
+        //   否则会出现「current-activity 说没活动，bet-progress 却有进度」的矛盾
+        if (!$this->isStoreInActivityScope($activity, $player)) {
             return jsonFailResponse(trans('lottery_activity_not_found', [], 'message'));
         }
 
