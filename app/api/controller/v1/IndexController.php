@@ -464,8 +464,8 @@ class IndexController
     }
 
     /**
-     * 登录成功后将当前玩家ID写入设备记录
-     * 仅当请求头携带 DeviceCpuID 且设备存在时执行，失败不影响登录流程
+     * 登录成功后将当前玩家ID写入设备记录（登录挤号：同时清掉该玩家占用的其他设备）
+     * 仅当请求头携带 DeviceCpuID 时执行，失败不影响登录流程
      */
     private function recordDeviceCurrentPlayer(int $playerId): void
     {
@@ -475,9 +475,17 @@ class IndexController
         }
 
         try {
-            AdminDevice::query()
-                ->where('device_no', $deviceCpuId)
-                ->update(['current_player_id' => $playerId]);
+            Db::transaction(function () use ($deviceCpuId, $playerId) {
+                // 挤号：清掉该玩家占用的其他设备，避免同一玩家同时挂在多台设备上
+                AdminDevice::query()
+                    ->where('current_player_id', $playerId)
+                    ->where('device_no', '!=', $deviceCpuId)
+                    ->update(['current_player_id' => 0]);
+
+                AdminDevice::query()
+                    ->where('device_no', $deviceCpuId)
+                    ->update(['current_player_id' => $playerId]);
+            });
         } catch (\Throwable $e) {
             \support\Log::error('[Login] 更新设备当前玩家ID失败', [
                 'device_no' => $deviceCpuId,
