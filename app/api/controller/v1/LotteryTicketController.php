@@ -56,13 +56,10 @@ class LotteryTicketController
 
         // ✅ 如果明确要获取上期活动
         if ($getPrevious) {
-            // 1. 先获取当前活动（智能优先级）
-            $currentActivity = $this->getSmartActivity($player->department_id, true); // 跳过已结束的活动
-
-            // ⭐ 门店范围过滤：不在活动「参与门店」内的玩家，活动视为不存在
-            if ($currentActivity && !$this->isStoreInActivityScope($currentActivity, $player)) {
-                $currentActivity = null;
-            }
+            // 1. 先获取当前活动（智能优先级，跳过已结束的活动）
+            // ⭐ 门店范围过滤已在 getSmartActivity 内完成：范围外的活动视为不存在，
+            //    也不会被拿来做「上期活动」的 ID 边界
+            $currentActivity = $this->getSmartActivity($player->department_id, true, $player);
 
             // 2. 查询上期活动：比当前活动ID小的、最新的已结束活动
             $query = LotteryTicketActivity::query()
@@ -98,17 +95,11 @@ class LotteryTicketController
         }
 
         // ✅ 默认逻辑：智能获取活动（按优先级）
-        $activity = $this->getSmartActivity($player->department_id, $skipEnded);
+        // ⭐ 门店范围过滤在 getSmartActivity 内完成：范围外的活动视为不存在，
+        //    不会遮挡低优先级活动，更不会把「上一期已结束活动」的降级兜底顶掉
+        $activity = $this->getSmartActivity($player->department_id, $skipEnded, $player);
 
         if (!$activity) {
-            return jsonSuccessResponse('success', [
-                'has_activity' => false,
-                'activity' => null
-            ]);
-        }
-
-        // ⭐ 门店范围过滤：玩家门店不在活动「参与门店」范围内 → 不返回该活动
-        if (!$this->isStoreInActivityScope($activity, $player)) {
             return jsonSuccessResponse('success', [
                 'has_activity' => false,
                 'activity' => null
@@ -150,52 +141,72 @@ class LotteryTicketController
     }
 
     /**
+     * 同一优先级内挑选第一个「玩家门店可见」的活动
+     *
+     * ⭐ 范围外的活动视为不存在：跳过后继续看下一个候选 / 更低优先级。
+     *   否则一个范围外的新活动会把「上一期已结束活动」的降级兜底整个遮挡掉，
+     *   玩家端就只剩「当前没有摸奖券活动」。
+     *
+     * @param Builder $query 已按状态排好序的活动查询
+     * @param mixed $player 玩家；传 null 时不过滤
+     * @return LotteryTicketActivity|null
+     */
+    private function pickVisibleActivity(Builder $query, $player): ?LotteryTicketActivity
+    {
+        foreach ($query->get() as $candidate) {
+            if ($player === null || $this->isStoreInActivityScope($candidate, $player)) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * 智能获取活动（按优先级）
      * ✅ 去除缓存，保证玩家获取最新活动状态
      * ✅ 增加异常处理，防止数据库异常导致雪崩
      * @param int $departmentId
      * @param bool $skipEnded 是否跳过已结束活动（获取最新活动）
+     * @param mixed $player 玩家（用于门店范围过滤）；传 null 时不过滤
      * @return Builder|Model|null
      */
-    private function getSmartActivity(int $departmentId, bool $skipEnded = false): Builder|Model|null
+    private function getSmartActivity(int $departmentId, bool $skipEnded = false, $player = null): Builder|Model|null
     {
         try {
             // 优先级1: 开奖中的活动
-            $activity = LotteryTicketActivity::query()
+            $activity = $this->pickVisibleActivity(LotteryTicketActivity::query()
                 ->where('department_id', $departmentId)
                 ->where('status', LotteryTicketActivity::STATUS_DRAWING)
-                ->orderBy('id', 'desc')
-                ->first();
+                ->orderBy('id', 'desc'), $player);
 
             if (!$activity) {
                 // 优先级2: 待开奖的活动（活动已结束，等待开奖）
-                $activity = LotteryTicketActivity::query()
+                $activity = $this->pickVisibleActivity(LotteryTicketActivity::query()
                     ->where('department_id', $departmentId)
                     ->where('status', LotteryTicketActivity::STATUS_PENDING_DRAW)
-                    ->orderBy('id', 'desc')
-                    ->first();
+                    ->orderBy('id', 'desc'), $player);
             }
 
             if (!$activity) {
                 // 优先级3: 进行中的活动（打码中）
-                $activity = LotteryTicketActivity::query()
+                $activity = $this->pickVisibleActivity(LotteryTicketActivity::query()
                     ->where('department_id', $departmentId)
                     ->where('status', LotteryTicketActivity::STATUS_ONGOING)
-                    ->orderBy('id', 'desc')
-                    ->first();
+                    ->orderBy('id', 'desc'), $player);
             }
 
             if (!$activity) {
                 // 优先级4: 即将开始的活动（7天内）
-                $activity = LotteryTicketActivity::query()
+                $activity = $this->pickVisibleActivity(LotteryTicketActivity::query()
                     ->where('department_id', $departmentId)
                     ->where('status', LotteryTicketActivity::STATUS_NOT_STARTED)
                     ->where('start_time', '<=', date('Y-m-d H:i:s', strtotime('+7 days')))
-                    ->orderBy('id', 'desc')
-                    ->first();
+                    ->orderBy('id', 'desc'), $player);
             }
             // ✅ 优先级5: 已结束的活动（降级展示，避免空白）
             // 当没有任何活跃活动时，展示最近结束的活动，让用户查看历史记录
+            // ⭐ 已结束活动不做门店范围过滤（历史展示口径，见 isStoreInActivityScope）
             if (!$activity && !$skipEnded) {
                 $activity = LotteryTicketActivity::query()
                     ->where('department_id', $departmentId)
