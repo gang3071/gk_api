@@ -354,32 +354,18 @@ class PlayerController
         $channel = Channel::query()->where('department_id', $player->department_id)->first();
 
         // 摸獎劵：當期活動中持有的未使用摸獎券數量（優先級：開獎中 > 待開獎 > 進行中 > 即將開始）
-        $currentActivity = LotteryTicketActivity::query()
-            ->where('department_id', $player->department_id)
-            ->whereIn('status', [
-                LotteryTicketActivity::STATUS_DRAWING,
-                LotteryTicketActivity::STATUS_PENDING_DRAW,
-                LotteryTicketActivity::STATUS_ONGOING,
-                LotteryTicketActivity::STATUS_NOT_STARTED,
-            ])
-            ->orderByRaw('FIELD(status, ?, ?, ?, ?)',
-                [
-                    LotteryTicketActivity::STATUS_DRAWING,
-                    LotteryTicketActivity::STATUS_PENDING_DRAW,
-                    LotteryTicketActivity::STATUS_ONGOING,
-                    LotteryTicketActivity::STATUS_NOT_STARTED,
-                ]
-            )
-            ->orderBy('id', 'desc')
-            ->first();
+        // ✅ 统一口径见 LotteryTicketActivityService：参与门店范围外的活动视为不存在，
+        //    不再遮挡范围内活动（否则会出现「有券却显示 0」）
+        $currentActivity = \app\service\LotteryTicketActivityService::getCurrentActivity(
+            $player->department_id,
+            true,
+            $player
+        );
 
-        $drawCount = $currentActivity
-            ? LotteryTicket::query()
-                ->where('player_id', $player->id)
-                ->where('activity_id', $currentActivity->id)
-                ->where('status', LotteryTicket::STATUS_UNUSED)
-                ->count()
-            : 0;
+        $drawCount = \app\service\LotteryTicketActivityService::countAvailableTickets(
+            (int) $player->id,
+            $currentActivity
+        );
 
         $vipConfig = $currentActivity
             ? LotteryTicketVipConfig::query()
