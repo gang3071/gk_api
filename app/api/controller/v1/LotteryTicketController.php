@@ -136,6 +136,13 @@ class LotteryTicketController
      */
     private function isStoreInActivityScope(LotteryTicketActivity $activity, $player): bool
     {
+        // ⭐ 已结束的活动（上期）不过滤：属于历史展示，与「我的券 / 中奖记录」同一口径。
+        //   打码范围只决定「能不能参与」，不该决定「能不能看历史」。
+        //   否则范围外的门店会从「能看到上期」变成「啥也没有」，丢掉 getSmartActivity 优先级5 的降级兜底。
+        if ((int) $activity->status === LotteryTicketActivity::STATUS_ENDED) {
+            return true;
+        }
+
         return \app\service\LotteryTicketWagerScopeService::isStoreVisible(
             (int) $activity->id,
             $player->store_admin_id !== null ? (int) $player->store_admin_id : null
