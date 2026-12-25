@@ -79,7 +79,7 @@ class WalletUnlockService
             $unlockResult = WalletService::unlockWallet($playerId);
 
             if ($unlockResult) {
-                Log::info('WalletUnlockService: 钱包已解锁', [
+                Log::channel('wallet_unlock')->info('WalletUnlockService: 钱包已解锁', [
                     'player_id' => $playerId,
                     'wallet_balance' => $currentBalance,
                     'machine_scores' => $totalMachineScores,
@@ -101,7 +101,7 @@ class WalletUnlockService
             }
 
             // ✅ 增强日志：记录解锁失败原因
-            Log::warning('WalletUnlockService: 解锁方法返回失败', [
+            Log::channel('wallet_unlock')->warning('WalletUnlockService: 解锁方法返回失败', [
                 'player_id' => $playerId,
                 'total_balance' => (float)$totalBalance,
                 'threshold' => $issueThreshold,
@@ -118,7 +118,7 @@ class WalletUnlockService
             ];
 
         } catch (Throwable $e) {
-            Log::error('WalletUnlockService: 检查解锁失败', [
+            Log::channel('wallet_unlock')->error('WalletUnlockService: 检查解锁失败', [
                 'player_id' => $playerId,
                 'error' => $e->getMessage(),
                 'file' => $e->getFile(),
@@ -169,7 +169,7 @@ class WalletUnlockService
             // 如果数据库显示锁定，但 Redis 没有，补充到 Redis（修复不一致）
             if ($dbLocked) {
                 \support\Redis::sadd('wallet:locked_players', $playerId);
-                Log::info('WalletUnlockService: 修复 Redis 缓存不一致', [
+                Log::channel('wallet_unlock')->info('WalletUnlockService: 修复 Redis 缓存不一致', [
                     'player_id' => $playerId,
                     'action' => '补充到锁定集合',
                 ]);
@@ -179,7 +179,7 @@ class WalletUnlockService
 
         } catch (Throwable $e) {
             // ✅ Redis 失败时降级到数据库查询
-            Log::warning('WalletUnlockService: Redis 快速检查失败，降级到数据库查询', [
+            Log::channel('wallet_unlock')->warning('WalletUnlockService: Redis 快速检查失败，降级到数据库查询', [
                 'player_id' => $playerId,
                 'error' => $e->getMessage(),
             ]);
@@ -206,7 +206,7 @@ class WalletUnlockService
                 ->where('platform_id', PlayerPlatformCash::PLATFORM_SELF)
                 ->value('wallet_locked') == 1;
         } catch (Throwable $e) {
-            Log::error('WalletUnlockService: 检查钱包锁定状态失败', [
+            Log::channel('wallet_unlock')->error('WalletUnlockService: 检查钱包锁定状态失败', [
                 'player_id' => $playerId,
                 'error' => $e->getMessage(),
             ]);
@@ -259,7 +259,7 @@ class WalletUnlockService
                         ];
                     }
                 } catch (Throwable $e) {
-                    Log::error('WalletUnlockService: 获取机台分数失败', [
+                    Log::channel('wallet_unlock')->error('WalletUnlockService: 获取机台分数失败', [
                         'player_id' => $playerId,
                         'machine_id' => $machine->id,
                         'error' => $e->getMessage(),
@@ -271,7 +271,7 @@ class WalletUnlockService
 
             // ✅ 优化：循环结束后，一次性写日志（包含所有机台详情）
             if (!empty($machineScoreDetails)) {
-                Log::info('WalletUnlockService: 机台总分数', [
+                Log::channel('wallet_unlock')->info('WalletUnlockService: 机台总分数', [
                     'player_id' => $playerId,
                     'total_machines' => $machines->count(),
                     'total_scores' => (float)$totalMachineScores,
@@ -282,7 +282,7 @@ class WalletUnlockService
             return (float)$totalMachineScores;
 
         } catch (Throwable $e) {
-            Log::error('WalletUnlockService: 计算机台总分数失败', [
+            Log::channel('wallet_unlock')->error('WalletUnlockService: 计算机台总分数失败', [
                 'player_id' => $playerId,
                 'error' => $e->getMessage(),
             ]);

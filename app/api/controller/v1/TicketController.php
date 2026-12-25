@@ -3087,6 +3087,7 @@ class TicketController
     {
         $totalMachineScores = 0;
         $lang = request()->header('accept-language', 'zh_CN');
+        $machineDetails = [];
 
         foreach ($machines as $machine) {
             try {
@@ -3097,8 +3098,18 @@ class TicketController
                 if ($machineScore > 0) {
                     $totalMachineScores = bcadd((string)$totalMachineScores, (string)$machineScore, 2);
                 }
+
+                $machineDetails[] = [
+                    'machine_id'    => $machine->id,
+                    'machine_code'  => $machine->code,
+                    'type'          => $machine->type,
+                    'point'         => $services->point ?? 0,
+                    'machine_score' => $services->machine_score ?? 0,
+                    'turn'          => $services->turn ?? 0,
+                    'score'         => $machineScore,
+                ];
             } catch (Throwable $e) {
-                Log::error('calculateAllMachineScores: 获取机台服务失败', [
+                Log::channel('wallet_unlock')->error('TicketController: 获取机台分数失败', [
                     'player_id' => $player->id,
                     'machine_id' => $machine->id,
                     'error' => $e->getMessage(),
@@ -3107,6 +3118,12 @@ class TicketController
                 continue;
             }
         }
+
+        Log::channel('wallet_unlock')->info('TicketController: 机台分数计算', [
+            'player_id'     => $player->id,
+            'machine_scores' => (float)$totalMachineScores,
+            'machines'      => $machineDetails,
+        ]);
 
         return (float)$totalMachineScores;
     }
