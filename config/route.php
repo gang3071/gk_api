@@ -324,6 +324,8 @@ Route::group('/api', function () {
         Route::post('/red-packet/wall', [\app\api\controller\v1\RedPacketController::class, 'wall']);
         // 查詢玩家在進行中活動的可用機會總數（用於首頁角標）
         Route::post('/red-packet/available-chances', [\app\api\controller\v1\RedPacketController::class, 'availableChances']);
+        // 查詢指定活動介紹（按 activity_id 返回 description，wall 的輕量拆分接口）
+        Route::post('/red-packet/activity-description', [\app\api\controller\v1\RedPacketController::class, 'activityDescription']);
         // 玩家選包（領取格子）
         Route::post('/red-packet/claim', [\app\api\controller\v1\RedPacketController::class, 'claim']);
         // 中獎記錄（按活動期數查詢）
