@@ -1392,6 +1392,7 @@ class TicketController
      * @param Player $player
      * @param float $excludeAmount 不计入余额门槛的金额（储值触发场景传本次投钞点数，投钞为玩家自有资金不应卡券）
      * @return array|null 可使用返回 null，否则返回 ['code' => message key, 'message' => 翻译后的失败原因]（异常按不可用处理）
+     * @throws Throwable
      */
     private function checkVoucherUseEligibility(Player $player, float $excludeAmount = 0.0): ?array
     {
@@ -1416,7 +1417,6 @@ class TicketController
         $playingMachines = Machine::query()
             ->with('machineCategory')
             ->where('gaming_user_id', $player->id)
-            ->where('machine_source', Machine::MACHINE_SOURCE_ONLINE)
             ->get();
 
         $machineScores = 0;
