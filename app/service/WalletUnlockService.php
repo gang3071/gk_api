@@ -297,7 +297,7 @@ class WalletUnlockService
      * @param mixed $services 机台服务实例（Slot|Jackpot|SongSlot|SongJackpot）
      * @return float 待结算分数
      */
-    private static function calculateMachineScoreToSettle(Machine $machine, mixed $services): float
+    public static function calculateMachineScoreToSettle(Machine $machine, mixed $services): float
     {
         $scoreToSettle = 0;
 

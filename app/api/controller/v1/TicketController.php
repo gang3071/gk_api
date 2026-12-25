@@ -3092,7 +3092,7 @@ class TicketController
             try {
                 // 通过机台服务类获取Redis中的实时数据
                 $services = MachineServices::createServices($machine, $lang);
-                $machineScore = $this->calculateMachineScoreToSettle($machine, $services);
+                $machineScore = \app\service\WalletUnlockService::calculateMachineScoreToSettle($machine, $services);
 
                 if ($machineScore > 0) {
                     $totalMachineScores = bcadd((string)$totalMachineScores, (string)$machineScore, 2);
@@ -3109,53 +3109,6 @@ class TicketController
         }
 
         return (float)$totalMachineScores;
-    }
-
-    /**
-     * 计算机台待结算的分数（从Redis获取实时数据）
-     *
-     * @param Machine $machine 机台对象
-     * @param mixed $services 机台服务实例（Slot|Jackpot|SongSlot|SongJackpot）
-     * @return float 待结算分数
-     */
-    private function calculateMachineScoreToSettle(Machine $machine, mixed $services): float
-    {
-        $scoreToSettle = 0;
-
-        switch ($machine->type) {
-            case GameType::TYPE_SLOT:
-                // Slot机台：当前分数（point）通过比值转换
-                $currentPoint = (int)($services->point ?? 0);
-                $ratio = ($machine->odds_x > 0 && $machine->odds_y > 0)
-                    ? bcdiv((string)$machine->odds_x, (string)$machine->odds_y, 6)
-                    : 1;
-                $scoreToSettle = bcmul((string)$currentPoint, (string)$ratio, 2);
-                break;
-
-            case GameType::TYPE_STEEL_BALL:
-                // 钢珠机台：机器分数（通过比值转换） + 转数分数
-                $turnUsedPoint = $machine->machineCategory->turn_used_point ?? 0;
-
-                // 1. 当前分数（point）通过比值转换
-                $currentPoint = (int)($services->point ?? 0);
-                $ratio = ($machine->odds_x > 0 && $machine->odds_y > 0)
-                    ? bcdiv((string)$machine->odds_x, (string)$machine->odds_y, 6)
-                    : 1;
-                $convertedPoint = bcmul((string)$currentPoint, (string)$ratio, 2);
-
-                // 2. 当前转数（turn）转换成分数：当前转数 × 每转消耗游戏点数
-                $currentTurn = (int)($services->turn ?? 0);
-                $turnScore = bcmul((string)$currentTurn, (string)$turnUsedPoint, 2);
-
-                // 总分数 = 转换后的分数 + 转数分数
-                $scoreToSettle = bcadd($convertedPoint, $turnScore, 2);
-                break;
-
-            default:
-                break;
-        }
-
-        return max(0, (float)$scoreToSettle);
     }
 
     /**
