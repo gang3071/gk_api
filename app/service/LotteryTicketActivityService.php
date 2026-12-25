@@ -23,7 +23,7 @@ use support\Log;
  * 可见性口径（打码范围 / 参与门店，与发券链路一致）：
  *   - 范围外的活动视为不存在：跳过继续看下一个候选 / 更低优先级，
  *     不得遮挡低优先级活动，更不得把「已结束活动」的降级兜底顶掉
- *   - 已结束活动不做范围过滤（历史展示口径）
+ *   - 已结束活动同样过滤（2026-12-25 口径更新）：上期/降级兜底只展示归属该玩家店家的活动
  *   - 无 scope 配置 = 全部门店可见（存量活动零变化）
  *   - $player 传 null 时不过滤（无玩家上下文的调用）
  *
@@ -76,13 +76,12 @@ class LotteryTicketActivityService
             }
 
             // 优先级5: 已结束的活动（降级展示，避免空白）
-            // ⭐ 已结束活动不做门店范围过滤（历史展示口径，见 isActivityVisible）
+            // ⭐ 同样按参与门店过滤：只展示归属该玩家店家的上期活动，不串出其他门店的活动
             if (!$activity && !$skipEnded) {
-                $activity = LotteryTicketActivity::query()
+                $activity = self::pickVisible(LotteryTicketActivity::query()
                     ->where('department_id', $departmentId)
                     ->where('status', LotteryTicketActivity::STATUS_ENDED)
-                    ->orderBy('id', 'desc')
-                    ->first();
+                    ->orderBy('id', 'desc'), $player);
             }
 
             return $activity;
@@ -123,6 +122,42 @@ class LotteryTicketActivityService
     }
 
     /**
+     * 上一期已结束活动：比指定活动 ID 小的、最新的「玩家门店可见」已结束活动
+     *
+     * ⭐ 门店范围过滤：只展示归属该玩家店家的活动，范围外的已结束活动跳过、
+     * 继续往前找下一个（不能把「最新一条已结束」直接塞给玩家——那可能是别的门店的活动）。
+     * 无 scope 配置的活动（全渠道）对所有门店可见（存量零变化）。
+     *
+     * @param int $departmentId 渠道ID
+     * @param mixed $player 玩家（参与门店过滤用）
+     * @param int|null $beforeActivityId 只找 ID 小于该活动的（传 null 表示不限）
+     * @return LotteryTicketActivity|null
+     */
+    public static function getPreviousEndedActivity(int $departmentId, $player, ?int $beforeActivityId = null): ?LotteryTicketActivity
+    {
+        try {
+            $query = LotteryTicketActivity::query()
+                ->where('department_id', $departmentId)
+                ->where('status', LotteryTicketActivity::STATUS_ENDED)
+                ->orderBy('id', 'desc');
+
+            if ($beforeActivityId !== null) {
+                $query->where('id', '<', $beforeActivityId);
+            }
+
+            return self::pickVisible($query, $player);
+        } catch (\Exception $e) {
+            Log::error('[摸奖券] 上期活动查询失败', [
+                'department_id'      => $departmentId,
+                'before_activity_id' => $beforeActivityId,
+                'error'              => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
      * 玩家所在门店是否落在活动的「参与门店」打码范围内
      *
      * 口径（与发券链路一致，见 LotteryTicketWagerScopeService::isStoreVisible）：
@@ -130,8 +165,8 @@ class LotteryTicketActivityService
      * - 配置了 department 范围 → 玩家 store_admin_id 必须命中
      * - 只看「参与门店」维度；打码来源（machine_category / game_platform）
      *   只决定哪些打码计入门槛，不影响活动本身是否展示给玩家
-     * - ⭐ 已结束的活动（上期）不过滤：属于历史展示，打码范围只决定「能不能参与」，
-     *   不该决定「能不能看历史」
+     * - ⭐ 已结束的活动同样过滤（2026-12-25 口径更新）：
+     *   上期/降级兜底只展示归属该玩家店家的活动，不得串出其他门店的活动
      * - 失败安全：读取 scope 异常时按「可见」处理
      *
      * @param LotteryTicketActivity $activity
@@ -140,10 +175,6 @@ class LotteryTicketActivityService
      */
     public static function isActivityVisible(LotteryTicketActivity $activity, $player): bool
     {
-        if ((int) $activity->status === LotteryTicketActivity::STATUS_ENDED) {
-            return true;
-        }
-
         return LotteryTicketWagerScopeService::isStoreVisible(
             (int) $activity->id,
             $player->store_admin_id !== null ? (int) $player->store_admin_id : null

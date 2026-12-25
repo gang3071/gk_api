@@ -61,29 +61,15 @@ class LotteryTicketController
             //    也不会被拿来做「上期活动」的 ID 边界
             $currentActivity = $this->getSmartActivity($player->department_id, true, $player);
 
-            // 2. 查询上期活动：比当前活动ID小的、最新的已结束活动
-            $query = LotteryTicketActivity::query()
-                ->where('department_id', $player->department_id)
-                ->where('status', LotteryTicketActivity::STATUS_ENDED)
-                ->orderBy('id', 'desc'); // 按ID降序
-
-            // 如果有当前活动，上期活动必须比它ID小
-            if ($currentActivity) {
-                $query->where('id', '<', $currentActivity->id);
-            }
-
-            $activity = $query->first();
+            // 2. 上期活动：比当前活动ID小的、最新的「玩家门店可见」已结束活动
+            // ⭐ 只展示归属该玩家店家的活动（范围外的已结束活动跳过继续往前找）
+            $activity = \app\service\LotteryTicketActivityService::getPreviousEndedActivity(
+                $player->department_id,
+                $player,
+                $currentActivity ? (int) $currentActivity->id : null
+            );
 
             if (!$activity) {
-                return jsonSuccessResponse('success', [
-                    'has_activity' => false,
-                    'activity' => null,
-                    'message' => '暂无上期活动'
-                ]);
-            }
-
-            // ⭐ 门店范围过滤
-            if (!$this->isStoreInActivityScope($activity, $player)) {
                 return jsonSuccessResponse('success', [
                     'has_activity' => false,
                     'activity' => null,
@@ -114,7 +100,7 @@ class LotteryTicketController
      * 玩家所在门店是否落在活动的「参与门店」打码范围内
      *
      * 薄封装，口径见 \app\service\LotteryTicketActivityService::isActivityVisible
-     * （已结束活动不过滤 / 无 scope = 全部可见 / 失败安全按可见处理）。
+     * （无 scope = 全部可见 / 已结束活动同样按参与门店过滤 / 失败安全按可见处理）。
      *
      * @param LotteryTicketActivity $activity
      * @param $player
