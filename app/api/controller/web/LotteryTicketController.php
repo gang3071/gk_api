@@ -132,15 +132,24 @@ class LotteryTicketController
             $drawDesc = trans('ticket_kind_draw_desc', [], 'message');
         }
 
-        // ---------------------------------------- 总获奖金额 ----------------------------------------
-        $ticketRecord = LotteryTicketRecord::query()
+        // ---------------------------------------- 中奖明细 / 总获奖金额 ----------------------------------------
+        // 中奖单号与中奖金额合并为明细数组；一次查询同时产出明细与合计（原 pluck+sum 是两条查询）
+        $winRecords = LotteryTicketRecord::query()
             ->where('activity_id', $activity->id)
             ->where('player_id', $player->id)
             ->where('prize_type', '!=', LotteryTicketRecord::PRIZE_TYPE_EMPTY)
-            ->orderBy('id', 'desc');
+            ->orderBy('id', 'desc')
+            ->get(['ticket_no', 'prize_amount']);
 
-        $ticketsWin = $ticketRecord->pluck('prize_amount')->toArray();
-        $amountPrize = $ticketRecord->sum('prize_amount');
+        $ticketsWin = [];
+        $amountPrize = 0;
+        foreach ($winRecords as $winRecord) {
+            $amountPrize += (float) $winRecord->prize_amount;
+            $ticketsWin[] = [
+                'ticket_no' => $winRecord->ticket_no,
+                'prize_amount' => self::formatAmount((float) $winRecord->prize_amount),
+            ];
+        }
 
         // ---------------------------------------- 本期總派发獎金 ----------------------------------------
         // 全活动口径：本期中奖记录（排除未中奖）的奖金合计，与 amountPrize（个人口径）同源
@@ -176,7 +185,9 @@ class LotteryTicketController
             'tickets' => [
                 'all' => $ticketsAll,
                 'allCount' => count($ticketsAll),
-                'win' => $ticketsWin
+                // 中奖明细：单号 + 金额一一对应，如 [{"ticket_no": "T001", "prize_amount": 100}]
+                'win' => $ticketsWin,
+                'winCount' => count($ticketsWin),
             ],
             'amountRequired' => self::formatAmount($amountRequired),
             'amountCurrent' => self::formatAmount($amountCurrent),
