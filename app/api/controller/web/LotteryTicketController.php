@@ -139,8 +139,15 @@ class LotteryTicketController
             ->where('prize_type', '!=', LotteryTicketRecord::PRIZE_TYPE_EMPTY)
             ->orderBy('id', 'desc');
 
-        $ticketsWin = $ticketRecord->pluck('ticket_no')->toArray();
+        $ticketsWin = $ticketRecord->pluck('prize_amount')->toArray();
         $amountPrize = $ticketRecord->sum('prize_amount');
+
+        // ---------------------------------------- 本期總派发獎金 ----------------------------------------
+        // 全活动口径：本期中奖记录（排除未中奖）的奖金合计，与 amountPrize（个人口径）同源
+        $totalDistributedPrize = LotteryTicketRecord::query()
+            ->where('activity_id', $activity->id)
+            ->where('prize_type', '!=', LotteryTicketRecord::PRIZE_TYPE_EMPTY)
+            ->sum('prize_amount');
         // ---------------------------------------- 上期結果 ----------------------------------------
         $winners = 0;
         $array = [LotteryTicketActivity::STATUS_DRAWING, LotteryTicketActivity::STATUS_ENDED];
@@ -160,6 +167,7 @@ class LotteryTicketController
                 'description' => $activity->description,
                 'draw_completed_at' => $activity->draw_completed_at,
                 'total_prize_amount' => $activity->total_prize_amount,
+                'distributed_prize_amount' => self::formatAmount((float) $totalDistributedPrize), // 本期總派发獎金
                 'status' => $activity->status,
                 'statusText' => self::getActivityStatusText($activity->status),
                 'countdown' => $countdown,
