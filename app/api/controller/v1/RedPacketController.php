@@ -147,6 +147,42 @@ class RedPacketController
     }
 
     /**
+     * 查詢指定活動的介紹（description）
+     *
+     * 從 wall() 的 activity.description 單獨拆出的輕量接口：
+     * 前端帶 activity_id 直接取該活動的介紹文案，無需拉取整面格子資料。
+     * 讀側口徑與 winningRecords 一致：withTrashed + 渠道隔離（已結束/已刪除期數仍可回看介紹）；
+     * 門店 scope 只在參與（claim）時限制，介紹文案不做門店過濾。
+     *
+     * @param Request $request
+     * @return Response
+     * @throws PlayerCheckException
+     */
+    public function activityDescription(Request $request): Response
+    {
+        $player     = checkPlayer();
+        $activityId = intval($request->input('activity_id', 0));
+
+        if ($activityId <= 0) {
+            return jsonFailResponse('缺少必要參數', [], 400);
+        }
+
+        $activity = RedPacketActivity::withTrashed()
+            ->where('id', $activityId)
+            ->where('department_id', $player->department_id)
+            ->first(['id', 'description']);
+
+        if (!$activity) {
+            return jsonFailResponse('活動不存在', [], 404);
+        }
+
+        return jsonSuccessResponse('success', [
+            'activity_id' => $activity->id,
+            'description' => $activity->description ?? '',
+        ]);
+    }
+
+    /**
      * 玩家選包（領取指定格子）
      *
      * @param Request $request
@@ -603,14 +639,24 @@ class RedPacketController
 
         $now = date('Y-m-d H:i:s');
 
-        // 找有效的摸獎券活動（STATUS_ONGOING = 1，與 gk_admin 一致）
+        // 找有效的摸獎券活動：進行中且打碼時間段內（與 gk_admin LotteryTicketIssueService 同口徑，
+        // start_time/end_time 雙檢兜住狀態流轉任務 5 秒輪詢的邊緣誤差），
+        // 並綁定當時門店內的那一个活動：未配置參與門店範圍 = 全部門店兜底口徑（與原行為逐行等价），
+        // 配置了範圍則取包含玩家門店的活動（多活動並行時避免誤配到別門店的活動）。
         $lotteryActivity = LotteryTicketActivity::where('department_id', $player->department_id)
             ->where('status', LotteryTicketActivity::STATUS_ONGOING)
+            ->where('start_time', '<=', $now)
+            ->where('end_time', '>=', $now)
             ->orderBy('id', 'desc')
-            ->first(['id']);
+            ->get(['id'])
+            ->first(function ($candidate) use ($player) {
+                $scope = LotteryTicketWagerScopeService::getScope((int)$candidate->id);
+                return empty($scope['department'])
+                    || in_array((int)$player->store_admin_id, $scope['department'], true);
+            });
 
         if (!$lotteryActivity) {
-            // 無進行中的摸獎券活動，不發放
+            // 無進行中且打碼時間段內的摸獎券活動，不發放
             return ['tickets_issued' => 0];
         }
 

@@ -168,15 +168,21 @@ class PlayerController
             })
             ->count('red_packet_chance.id');
 
-        // 计算有效摸奖券数量（实时查询，确保数据准确）
-        // ✅ 去除缓存：活动状态变更时无法及时失效缓存，导致数据不准确
-        // ✅ 去除expired_at约束：活动状态已经足够判断有效性，且expired_at可能为NULL
-        $validLotteryTicketCount = LotteryTicket::query()
-            ->join('lottery_ticket_activity as a', 'lottery_ticket.activity_id', '=', 'a.id')
-            ->where('lottery_ticket.player_id', $player->id)
-            ->where('lottery_ticket.status', LotteryTicket::STATUS_UNUSED)  // 未使用
-            ->where('a.status', '!=', LotteryTicketActivity::STATUS_CLOSED)  // 活动未关闭
-            ->count('lottery_ticket.id');
+        // 活动可用摸奖券数量：当期活动（开奖中 > 待开奖 > 进行中 > 即将开始）里持有的未使用券
+        // ✅ 口径与劵匣一致（web/PlayerController::tickets）：只算当期活动，
+        //    已结束活动的残券不算「可用」，避免历史残券把角标越堆越大
+        // ✅ 参与门店范围外的活动视为不存在（与摸奖券页一致，见 LotteryTicketActivityService）
+        // ✅ 实时查询，确保数据准确；只按 (player_id, activity_id, status) 命中当期活动，
+        //    比原来跨全量历史券 join 统计更轻
+        $currentLotteryActivity = \app\service\LotteryTicketActivityService::getCurrentActivity(
+            $player->department_id,
+            true,
+            $player
+        );
+        $validLotteryTicketCount = \app\service\LotteryTicketActivityService::countAvailableTickets(
+            (int) $player->id,
+            $currentLotteryActivity
+        );
 
         // 获取VIP等级信息
         /** @var VipLevel $vipLevel */

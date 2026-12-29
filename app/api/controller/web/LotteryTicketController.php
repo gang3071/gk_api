@@ -30,39 +30,22 @@ class LotteryTicketController
         $getPrevious = (bool) $request->input('get_previous', false);  // 是否获取上期活动
 
         // 获取当前活动
-        $activity = self::getSmartActivity($player->department_id, true);
-
-        // ⭐ 门店范围过滤：活动对玩家门店不可见时，也不能拿它当「上期活动」的 ID 边界，
-        //   否则会把玩家本该看得到的上期活动一起挡掉
-        if ($activity && ! self::isStoreInActivityScope($activity, $player)) {
-            $activity = null;
-        }
+        // ⭐ 门店范围过滤已在 getSmartActivity 内完成：范围外的活动视为不存在，
+        //    不会遮挡低优先级活动，也不会被拿来做「上期活动」的 ID 边界
+        $activity = self::getSmartActivity($player->department_id, true, $player);
 
         // ---------------------------------------- 上期活動 ----------------------------------------
         if ($getPrevious) {
-            // 查询上期活动：比当前活动 ID 小的、最新的已结束活动
-            $ticketActivity = LotteryTicketActivity::query()
-                ->where('department_id', $player->department_id)
-                ->where('status', LotteryTicketActivity::STATUS_ENDED)
-                ->orderBy('id', 'desc');
-
-            // 如果有当前活动，上期活动必须比它 ID 小
-            if ($activity) {
-                $ticketActivity->where('id', '<', $activity->id);
-            }
-
-            $activity = $ticketActivity->first();
+            // 查询上期活动：比当前活动 ID 小的、最新的「玩家门店可见」已结束活动
+            // ⭐ 只展示归属该玩家店家的活动（范围外的已结束活动跳过继续往前找）
+            $activity = \app\service\LotteryTicketActivityService::getPreviousEndedActivity(
+                $player->department_id,
+                $player,
+                $activity ? (int) $activity->id : null
+            );
         }
 
         if (! $activity) {
-            return apiFailResponse('success', [
-                'has_activity' => false,
-                'activity' => null
-            ]);
-        }
-
-        // ⭐ 门店范围过滤：玩家门店不在活动「参与门店」范围内 → 不返回该活动
-        if (! self::isStoreInActivityScope($activity, $player)) {
             return apiFailResponse('success', [
                 'has_activity' => false,
                 'activity' => null
@@ -75,74 +58,29 @@ class LotteryTicketController
     /**
      * 玩家所在门店是否落在活动的「参与门店」打码范围内
      *
-     * 口径与发券链路一致（\app\service\LotteryTicketWagerScopeService::isStoreVisible）：
-     * - scope 未配置 → 全部门店可见（存量活动零变化）
-     * - 配置了 department 范围 → 玩家 store_admin_id 必须命中
-     * - 只看「参与门店」维度；打码来源不影响活动可见性
-     * - 读取异常按「可见」处理（失败安全）
+     * 薄封装，口径见 \app\service\LotteryTicketActivityService::isActivityVisible
+     * （无 scope = 全部可见 / 已结束活动同样按参与门店过滤 / 失败安全按可见处理）。
      */
     private static function isStoreInActivityScope(LotteryTicketActivity $activity, $player): bool
     {
-        return \app\service\LotteryTicketWagerScopeService::isStoreVisible(
-            (int) $activity->id,
-            $player->store_admin_id !== null ? (int) $player->store_admin_id : null
-        );
+        return \app\service\LotteryTicketActivityService::isActivityVisible($activity, $player);
     }
 
     /**
      * 智能获取活动（按优先级）
+     *
+     * 薄封装，口径见 \app\service\LotteryTicketActivityService::getCurrentActivity
+     * （优先级：开奖中 > 待开奖 > 进行中 > 即将开始 > 已结束降级兜底；
+     *   范围外的活动视为不存在，不遮挡低优先级活动与已结束兜底）。
+     *
      * @param int $departmentId
      * @param bool $skipEnded 是否跳过已结束活动（获取最新活动）
+     * @param mixed $player 玩家（用于门店范围过滤）；传 null 时不过滤
      * @return Builder|Model|null
      */
-    private function getSmartActivity(int $departmentId, bool $skipEnded = false): Builder|Model|null
+    private function getSmartActivity(int $departmentId, bool $skipEnded = false, $player = null): Builder|Model|null
     {
-        // 优先级1: 开奖中的活动
-        $activity = LotteryTicketActivity::query()
-            ->where('department_id', $departmentId)
-            ->where('status', LotteryTicketActivity::STATUS_DRAWING)
-            ->orderBy('id', 'desc')
-            ->first();
-
-        // 优先级2: 待开奖的活动（活动已结束，等待开奖）
-        if (! $activity) {
-            $activity = LotteryTicketActivity::query()
-                ->where('department_id', $departmentId)
-                ->where('status', LotteryTicketActivity::STATUS_PENDING_DRAW)
-                ->orderBy('id', 'desc')
-                ->first();
-        }
-
-        // 优先级3: 进行中的活动（打码中）
-        if (! $activity) {
-            $activity = LotteryTicketActivity::query()
-                ->where('department_id', $departmentId)
-                ->where('status', LotteryTicketActivity::STATUS_ONGOING)
-                ->orderBy('id', 'desc')
-                ->first();
-        }
-
-        // 优先级4: 即将开始的活动（7天内）
-        if (! $activity) {
-            $activity = LotteryTicketActivity::query()
-                ->where('department_id', $departmentId)
-                ->where('status', LotteryTicketActivity::STATUS_NOT_STARTED)
-                ->where('start_time', '<=', date('Y-m-d H:i:s', strtotime('+7 days')))
-                ->orderBy('id', 'desc')
-                ->first();
-        }
-
-        // 优先级5: 已结束的活动（降级展示，避免空白）
-        // 当没有任何活跃活动时，展示最近结束的活动，让用户查看历史记录
-        if (!$activity && !$skipEnded) {
-            $activity = LotteryTicketActivity::query()
-                ->where('department_id', $departmentId)
-                ->where('status', LotteryTicketActivity::STATUS_ENDED)
-                ->orderBy('id', 'desc')
-                ->first();
-        }
-
-        return $activity;
+        return \app\service\LotteryTicketActivityService::getCurrentActivity($departmentId, $skipEnded, $player);
     }
 
     /**
@@ -194,15 +132,31 @@ class LotteryTicketController
             $drawDesc = trans('ticket_kind_draw_desc', [], 'message');
         }
 
-        // ---------------------------------------- 总获奖金额 ----------------------------------------
-        $ticketRecord = LotteryTicketRecord::query()
+        // ---------------------------------------- 中奖明细 / 总获奖金额 ----------------------------------------
+        // 中奖单号与中奖金额合并为明细数组；一次查询同时产出明细与合计（原 pluck+sum 是两条查询）
+        $winRecords = LotteryTicketRecord::query()
             ->where('activity_id', $activity->id)
             ->where('player_id', $player->id)
             ->where('prize_type', '!=', LotteryTicketRecord::PRIZE_TYPE_EMPTY)
-            ->orderBy('id', 'desc');
+            ->orderBy('id', 'desc')
+            ->get(['ticket_no', 'prize_amount']);
 
-        $ticketsWin = $ticketRecord->pluck('ticket_no')->toArray();
-        $amountPrize = $ticketRecord->sum('prize_amount');
+        $ticketsWin = [];
+        $amountPrize = 0;
+        foreach ($winRecords as $winRecord) {
+            $amountPrize += (float) $winRecord->prize_amount;
+            $ticketsWin[] = [
+                'ticket_no' => $winRecord->ticket_no,
+                'prize_amount' => self::formatAmount((float) $winRecord->prize_amount),
+            ];
+        }
+
+        // ---------------------------------------- 本期總派发獎金 ----------------------------------------
+        // 全活动口径：本期中奖记录（排除未中奖）的奖金合计，与 amountPrize（个人口径）同源
+        $totalDistributedPrize = LotteryTicketRecord::query()
+            ->where('activity_id', $activity->id)
+            ->where('prize_type', '!=', LotteryTicketRecord::PRIZE_TYPE_EMPTY)
+            ->sum('prize_amount');
         // ---------------------------------------- 上期結果 ----------------------------------------
         $winners = 0;
         $array = [LotteryTicketActivity::STATUS_DRAWING, LotteryTicketActivity::STATUS_ENDED];
@@ -222,6 +176,7 @@ class LotteryTicketController
                 'description' => $activity->description,
                 'draw_completed_at' => $activity->draw_completed_at,
                 'total_prize_amount' => $activity->total_prize_amount,
+                'distributed_prize_amount' => self::formatAmount((float) $totalDistributedPrize), // 本期總派发獎金
                 'status' => $activity->status,
                 'statusText' => self::getActivityStatusText($activity->status),
                 'countdown' => $countdown,
@@ -230,7 +185,9 @@ class LotteryTicketController
             'tickets' => [
                 'all' => $ticketsAll,
                 'allCount' => count($ticketsAll),
-                'win' => $ticketsWin
+                // 中奖明细：单号 + 金额一一对应，如 [{"ticket_no": "T001", "prize_amount": 100}]
+                'win' => $ticketsWin,
+                'winCount' => count($ticketsWin),
             ],
             'amountRequired' => self::formatAmount($amountRequired),
             'amountCurrent' => self::formatAmount($amountCurrent),
@@ -359,7 +316,7 @@ class LotteryTicketController
     {
         $player = checkPlayer();
 
-        $activity = self::getSmartActivity($player->department_id, true);
+        $activity = self::getSmartActivity($player->department_id, true, $player);
 
         if (! $activity) {
             return apiSuccessResponse('success', [
