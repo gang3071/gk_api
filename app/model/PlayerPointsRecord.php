@@ -94,6 +94,7 @@ class PlayerPointsRecord extends Model
     const TYPE_PROMOTE_POINTS = 14;  // 推广积分（上级收入）
     const TYPE_PROMOTE_DEDUCT = 15;  // 推广积分抽成（下级扣除）
     const TYPE_RED_PACKET = 16;     // 紅包牆積分獎勵
+    const TYPE_SPIN_ACTIVITY = 17; // 轉數獎勵活動積分
 
     // 来源常量
     const SOURCE_BETTING_SUMMARY = 'betting_summary'; // 打码汇总
@@ -105,6 +106,7 @@ class PlayerPointsRecord extends Model
     const SOURCE_TRANSFER = 'transfer';               // 转赠
     const SOURCE_PROMOTE_POINTS = 'children_points';  // 推广积分
     const SOURCE_RED_PACKET = 'red_packet';           // 紅包牆
+    const SOURCE_SPIN_ACTIVITY = 'spin_activity';     // 轉數獎勵活動
 
     // 汇总周期常量
     const PERIOD_DAILY = 'daily';      // 每日
@@ -125,6 +127,7 @@ class PlayerPointsRecord extends Model
         self::TYPE_TRANSFER_IN => '积分转赠（收入）',
         self::TYPE_PROMOTE_POINTS => '推广积分',
         self::TYPE_PROMOTE_DEDUCT => '推广积分抽成',
+        self::TYPE_SPIN_ACTIVITY => '轉數活動獎勵',
     ];
 
     /**

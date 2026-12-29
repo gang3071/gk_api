@@ -88,6 +88,7 @@ class PlayerDeliveryRecord extends Model
     const TYPE_LEADERBOARD_REWARD = 39; // 排行榜奖励
     const TYPE_CHILDREN_CASHBACK = 40;  // 推廣紅利
     const TYPE_RED_PACKET_REWARD = 41; // 紅包牆獎勵
+    const TYPE_SPIN_REWARD = 42; // 轉數活動獎勵
 
     protected $fillable = [
         'player_id',
